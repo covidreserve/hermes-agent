@@ -797,7 +797,9 @@ class WebhookAdapter(BasePlatformAdapter):
         route rule matches there exactly when it matches at admission."""
         identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id)
         source = self.build_source(chat_id=identity.session_chat_id, chat_name=f"webhook/{route_name}",
-                                   chat_type="webhook", user_id=f"webhook:{route_name}", user_name=route_name)
+                                   chat_type="webhook", user_id=f"webhook:{route_name}", user_name=route_name,
+                                   # Route name lets `platforms.webhook.channel_overrides.<route>` pin a per-route model.
+                                   parent_chat_id=route_name)
         if profile and isinstance(profile, str):
             # The ``/p/<profile>/`` prefix names the profile and wins over ``profile_routes``; the
             # edge already refused it (retryable 503) when that profile is not served. Drop what
