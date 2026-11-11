@@ -144,7 +144,7 @@ def check_respawn_guard(
 
     # 4. GitHub PR URL in a recent comment — prior worker already opened a PR.
     #    Exception: a handoff AFTER the newest PR comment (operator reassign,
-    #    reviewer changes_requested, review reopen) names the profile that must
+    #    reviewer changes_requested, review reopen, unblock) names the profile that must
     #    now work on THAT PR — a closer or the implementer finishing it, not a
     #    duplicate implementation (#111910). A crash/reclaim is not a handoff,
     #    so the worker that opened the PR is still not re-spawned against it.
@@ -152,10 +152,15 @@ def check_respawn_guard(
                                           cols=", body", unreadable=now)  # duplicate-PR risk: fail closed
                 if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(c["body"]) or "")]
     if pr_times:
-        # Strictly after: a same-second tie stays guarded (fail closed).
-        if any(_is_handoff_event(e["kind"], e["payload"]) for _, e in _rows_since(
-                conn, "task_events", task_id, max(pr_times),
-                "AND kind IN ('assigned', 'changes_requested', 'review_reopened')", cols=", kind, payload", strict=True)):
+        # Strictly after: a same-second tie stays guarded (fail closed), except an
+        # unblock: no worker runs on a blocked card, so a PR link posted in the
+        # unblock's second is the operator's go-ahead.
+        pr_at = max(pr_times)
+        if any((t > pr_at or e["kind"] == "unblocked") and _is_handoff_event(e["kind"], e["payload"])
+               for t, e in _rows_since(
+                conn, "task_events", task_id, pr_at,
+                "AND kind IN ('assigned', 'changes_requested', 'review_reopened', 'unblocked')",
+                cols=", kind, payload")):
             return None
         return "active_pr"
 
