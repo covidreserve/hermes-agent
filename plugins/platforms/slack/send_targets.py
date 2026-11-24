@@ -1,8 +1,12 @@
 """send_message declarations for the Slack ``PlatformEntry`` (kept out of the adapter module)."""
 
+import logging
 import re
+import time
 
 from gateway.platforms.send_targets import StandaloneSendPolicy
+
+logger = logging.getLogger(__name__)
 
 # Slack conversation IDs: C (public), G (private/group), D (DM); uppercase alnum, 9+ chars. User IDs
 # (U...) become ``user:U...`` and are opened as D... conversations first (posting straight to a U/W
@@ -19,9 +23,28 @@ _SEND_FORMS = ((_SEND_THREAD_TARGET_RE, "{}", True), (_SEND_TARGET_RE, "{}", Fal
                (_SEND_USER_NAME_RE, "user_name:{}", False))
 
 
+SLACK_DM_THREAD_MAX_AGE_SECONDS = 3 * 86400
+
+
+def slack_dm_thread_expired(chat_id, thread_id, now=None) -> bool:
+    """True for a Slack DM thread whose parent message is older than 3 days: sends go top-level in
+    that DM instead, so the reader sees them. The thread ts is the parent's Unix time."""
+    if not (str(chat_id or "").startswith("D") and thread_id):
+        return False
+    try:
+        started = float(thread_id)
+    except (TypeError, ValueError):
+        return False
+    return (now if now is not None else time.time()) - started > SLACK_DM_THREAD_MAX_AGE_SECONDS
+
+
 def _parse_send_target(ref):
-    return next(((template.format(m.group(1)), m.group(2) if has_thread else None)
-                 for regex, template, has_thread in _SEND_FORMS if (m := regex.fullmatch(ref))), None)
+    parsed = next(((template.format(m.group(1)), m.group(2) if has_thread else None)
+                   for regex, template, has_thread in _SEND_FORMS if (m := regex.fullmatch(ref))), None)
+    if parsed and slack_dm_thread_expired(*parsed):
+        logger.info("Slack DM thread %s is older than 3 days; sending top-level in %s", parsed[1], parsed[0])
+        return parsed[0], None
+    return parsed
 
 
 SEND_ENTRY_KWARGS = {

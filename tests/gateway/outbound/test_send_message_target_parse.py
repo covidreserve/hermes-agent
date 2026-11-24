@@ -656,3 +656,14 @@ def test_bare_platform_home_fallback_preserves_thread_id() -> None:
         thread_id="777",
         user_id=None,
     )
+
+
+def test_slack_dm_thread_older_than_three_days_goes_top_level():
+    import time
+    from plugins.platforms.slack.send_targets import slack_dm_thread_expired
+    old, fresh = f"{time.time() - 4 * 86400:.6f}", f"{time.time() - 3600:.6f}"
+    assert _parse_target_ref("slack", f"D0AM9GDCPGT:{old}") == ("D0AM9GDCPGT", None, True)
+    assert _parse_target_ref("slack", f"D0AM9GDCPGT:{fresh}") == ("D0AM9GDCPGT", fresh, True)
+    # channels keep their thread: only DMs have an obvious top-level fallback
+    assert _parse_target_ref("slack", f"C05NPA8SDLY:{old}") == ("C05NPA8SDLY", old, True)
+    assert not slack_dm_thread_expired("D0AM9GDCPGT", "not-a-ts")

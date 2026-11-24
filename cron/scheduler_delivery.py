@@ -633,6 +633,10 @@ def _origin_delivery_thread(origin: dict):
     """The thread a deliver=origin job should use, stale stamps dropped."""
     if _origin_thread_is_stale(origin):
         return _get_home_target_thread_id("slack") or None
+    if str(origin.get("platform") or "").lower() == "slack":
+        from plugins.platforms.slack.send_targets import slack_dm_thread_expired
+        if slack_dm_thread_expired(origin.get("chat_id"), origin.get("thread_id")):
+            return None
     return origin.get("thread_id")
 
 
@@ -724,7 +728,7 @@ def _resolve_single_delivery_target(
             and origin.get("thread_id")
             and not _origin_thread_is_stale(origin)
         ):
-            thread_id = origin.get("thread_id")
+            thread_id = _origin_delivery_thread(origin)
         return {
             "platform": platform_name,
             "chat_id": chat_id,
