@@ -215,13 +215,16 @@ def collect_acceptance(contract: str, published_pr: str | None,
         statuses = [{**s, "sha": sha} for page in _api(f"repos/{repo}/commits/{sha}/statuses?per_page=100",
                                                        paginate=True, env=env) for s in page]
         outcomes = []
+        status_app_ids: dict[str, int | None] = {}
         for context, app_id in sorted(required, key=str):
             matching = [r for r in runs if r["name"] == context and
                         (app_id in (None, -1) or r["app"]["id"] == app_id)]
-            # Status APIs expose an actor, not the originating integration ID.
+            # A status satisfies an unpinned context, or a pinned one when that app's bot posted it.
             observed = [s for s in statuses if s["context"] == context]
             latest = max(observed, key=lambda s: s["id"]) if observed else None
-            selected = matching + ([latest] if latest and app_id in (None, -1) else [])
+            legacy = [s for s in observed if
+                      app_id in (None, -1) or _status_app_id(s, env, status_app_ids) == app_id]
+            selected = matching + ([max(legacy, key=lambda s: s["id"])] if legacy else [])
             if not selected:
                 if latest and app_id is not None and app_id != -1:
                     outcomes.append(_record_unverifiable_status(receipt, latest, sha, app_id))
@@ -275,6 +278,24 @@ def _record_unverifiable_status(receipt: dict, status: dict, sha: str, app_id: i
         "the task and workspace while this native capability is unavailable."
     )
     return classification
+
+
+def _status_app_id(status: dict, env: dict[str, str] | None, app_ids: dict[str, int | None]) -> int | None:
+    """App that posted a commit status: an app's statuses are created by its bot user,
+    whose profile is ``https://github.com/apps/<slug>``."""
+    profile = (status.get("creator") or {}).get("html_url") or ""
+    if not profile.startswith(_APP_PROFILE):
+        return None
+    slug = profile[len(_APP_PROFILE):]
+    if slug not in app_ids:
+        try:
+            app_ids[slug] = _api(f"apps/{slug}", env=env)["id"]
+        except _GateAuthError:  # an app this login cannot see is not the pinned one
+            app_ids[slug] = None
+    return app_ids[slug]
+
+
+_APP_PROFILE = "https://github.com/apps/"
 
 
 def _classify(check: dict, sha: str, outcome: str | None, is_run: bool) -> str:
