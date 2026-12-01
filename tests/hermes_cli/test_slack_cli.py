@@ -131,7 +131,12 @@ class TestSlackFullManifest:
         bot_events = manifest["settings"]["event_subscriptions"]["bot_events"]
         assert "assistant_thread_started" in bot_events
 
+    def test_agent_experience_subscribes_the_stop_button_event(self):
+        manifest = _build_full_manifest(
+            "Hermes", "Your Hermes agent on Slack", messaging_experience="agent")
 
+        assert "agent_view" in manifest["features"]
+        assert "agent_session_stopped" in manifest["settings"]["event_subscriptions"]["bot_events"]
 
 
     def test_no_assistant_preserves_core_surface(self):

@@ -273,10 +273,9 @@ class _ThreadContextCache:
     messages: list[dict[str, Any]] = field(default_factory=list)
 
 
-# ponytail: Agent Sessions API off — agents.sessions.setStatus wants an enum status (our free text is
-# rejected: invalid_arguments) and agents.sessions.rename returns not_authorized for this app. Back to None
-# (probe) once status maps to the enum and the app is an agent; legacy API retires Feb 2027.
-_AGENT_SESSIONS_SUPPORTED: Optional[bool] = False
+# None = probe the SDK once; tests pin it. Slack refuses agents.sessions.* (``not_authorized``) until the
+# app manifest declares ``agent_view``: ``_agent_session_call`` then keeps that channel on the legacy API.
+_AGENT_SESSIONS_SUPPORTED: Optional[bool] = None
 
 
 def _sdk_supports_agent_sessions() -> bool:
@@ -298,24 +297,6 @@ def _sdk_supports_agent_sessions() -> bool:
         except Exception:
             _AGENT_SESSIONS_SUPPORTED = False
     return _AGENT_SESSIONS_SUPPORTED
-
-
-def _session_status_method(client: Any):
-    """Return the status setter: Agent Sessions API when available, else legacy."""
-    if _sdk_supports_agent_sessions():
-        method = getattr(client, "agents_sessions_setStatus", None)
-        if method is not None:
-            return method
-    return client.assistant_threads_setStatus
-
-
-def _session_title_method(client: Any):
-    """Return the title setter: ``agents.sessions.rename`` when available, else legacy."""
-    if _sdk_supports_agent_sessions():
-        method = getattr(client, "agents_sessions_rename", None)
-        if method is not None:
-            return method
-    return client.assistant_threads_setTitle
 
 
 def slack_deps_present() -> bool:
@@ -1017,6 +998,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     _REACTING_MESSAGE_IDS_MAX = _TITLED_ASSISTANT_THREADS_MAX = 5000
     _CHANNEL_TEAM_MAX = 10000
     _APPROVAL_RESOLVED_MAX = _CLARIFY_RESOLVED_MAX = _ACTIVE_STATUS_THREADS_MAX = 1000
+    # ponytail: fixed window. An agent session's ``processing`` carries no text, so the 2s typing
+    # refresh only re-sends it this often (per thread): 30 calls/min per turn would crowd the 50/min
+    # tier and rate-limit the ``active`` clear, which Slack no longer does by itself on reply. Ceiling:
+    # "Working..." can lapse this long after a mid-turn chat.stopStream; pass ``session_status`` there
+    # if that shows.
+    _AGENT_SESSION_PROCESSING_RESEND_S = 10.0
     _CLARIFY_MESSAGE_MAX = 1000
     # Tighter cap than the approval/clarify dicts: each entry holds the
     # full provider list, and a picker is only live for minutes.
@@ -1615,7 +1602,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             ("file_change", _noop), ("reaction_added", _reaction(False)),
             ("reaction_removed", _reaction(True)),
             ("assistant_thread_started", self._handle_assistant_thread_lifecycle_event),
-            ("assistant_thread_context_changed", self._handle_assistant_thread_lifecycle_event)):
+            ("assistant_thread_context_changed", self._handle_assistant_thread_lifecycle_event),
+            ("agent_session_stopped", self._handle_agent_session_stopped)):
             self._app.event(event_type)(_listener_for(handler))
         # Catch-all ack: unacked envelopes count as failures and past 95%/60-min Slack disables
         # Event Subscriptions (ALL inbound). Registered AFTER all named handlers (first match wins).
@@ -2722,6 +2710,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             _prev_entry = self._active_status_threads.get(status_key)
             if isinstance(_prev_entry, dict):
                 _status_started = _prev_entry.get("started")
+                _processing_sent = _prev_entry.get("processing_sent")
+                if (_processing_sent is not None
+                        and time.monotonic() - _processing_sent < self._AGENT_SESSION_PROCESSING_RESEND_S):
+                    return
             if not isinstance(_status_started, (int, float)):
                 _status_started = time.monotonic()
             self._active_status_threads[status_key] = {
@@ -2734,16 +2726,48 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         _status = getattr(self, "_status_text", {}).get(str(chat_id)) or getattr(
             self.config, "typing_status_text", None)
         _status = _status or self._default_status_text(_status_started)
-        await self._set_thread_status(chat_id, team_id, thread_ts, _status, "failed")
+        if await self._set_thread_status(chat_id, team_id, thread_ts, _status, "failed") and status_key:
+            _entry = self._active_status_threads.get(status_key)
+            if _entry is not None:
+                _entry["processing_sent"] = time.monotonic()
+
+    async def _agent_session_call(self, chat_id: str, team_id: str, method: str, **kwargs) -> bool:
+        """Call ``agents.sessions.<method>``. False = use the legacy ``assistant.threads`` API instead:
+        the SDK lacks Agent Sessions, or Slack answered ``not_authorized`` (app manifest does not
+        declare ``agent_view``), remembered per channel so the refusal costs one call per process."""
+        refused = self._lazy_attr("_agent_sessions_refused", set)
+        key = (str(team_id or ""), str(chat_id))
+        if key in refused or not _sdk_supports_agent_sessions():
+            return False
+        try:
+            client = self._get_client(chat_id, team_id=team_id)
+            await getattr(client, f"agents_sessions_{method}")(**kwargs)
+        except Exception as e:
+            if not _slack_error_is(e, "not_authorized"):
+                raise
+            refused.add(key)
+            logger.info(
+                "[Slack] agents.sessions.%s not_authorized in %s; using the legacy assistant.threads "
+                "API there (retires February 2027: declare agent_view in the app manifest)",
+                method, chat_id)
+            return False
+        return True
 
     async def _set_thread_status(
-        self, chat_id: str, team_id: str, thread_ts: str, status: str, fail_label: str) -> None:
-        """``assistant.threads.setStatus`` (empty ``status`` clears); failures are debug-logged."""
+        self, chat_id: str, team_id: str, thread_ts: str, status: str, fail_label: str) -> bool:
+        """Thread status (empty ``status`` clears); failures are debug-logged. Agent session:
+        ``processing``/``active`` (the enum takes no custom text; Slack shows "Working..."), else the
+        legacy free-text status. True when the Agent Sessions API took it."""
         try:
-            _set_status = _session_status_method(self._get_client(chat_id, team_id=team_id))
-            await _set_status(channel_id=chat_id, thread_ts=thread_ts, status=status)
+            if await self._agent_session_call(
+                    chat_id, team_id, "setStatus", channel_id=chat_id, thread_ts=thread_ts,
+                    status="processing" if status else "active"):
+                return True
+            await self._get_client(chat_id, team_id=team_id).assistant_threads_setStatus(
+                channel_id=chat_id, thread_ts=thread_ts, status=status)
         except Exception as e:
-            logger.debug("[Slack] assistant.threads.setStatus %s: %s", fail_label, e)
+            logger.debug("[Slack] thread status %s: %s", fail_label, e)
+        return False
 
     @staticmethod
     def _default_status_text(started: Optional[float]) -> str:
@@ -3744,9 +3768,18 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if not title or title.startswith("/"):
             return
         title = title[:77].rstrip() + "..." if len(title) > 80 else title
+        kwargs = {"channel_id": channel_id, "thread_ts": thread_ts, "title": title}
         try:
-            _set_title = _session_title_method(self._get_client(channel_id, team_id=team_id))
-            await _set_title(channel_id=channel_id, thread_ts=thread_ts, title=title)
+            try:
+                renamed = await self._agent_session_call(channel_id, team_id, "rename", **kwargs)
+            except Exception as e:
+                if not _slack_error_is(e, "session_not_found"):
+                    raise
+                # First message of a thread: setStatus creates the session, and takes a title only then.
+                renamed = await self._agent_session_call(
+                    channel_id, team_id, "setStatus", status="active", **kwargs)
+            if not renamed:
+                await self._get_client(channel_id, team_id=team_id).assistant_threads_setTitle(**kwargs)
         except Exception as e:
             logger.debug("[Slack] session title set failed: %s", e)
             return
@@ -3794,6 +3827,15 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         await self._set_assistant_suggested_prompts(
             metadata.get("channel_id", ""), team_id=metadata.get("team_id", ""),
             thread_ts=metadata.get("thread_ts", ""))
+
+    async def _handle_agent_session_stopped(self, event: dict, body: Optional[dict] = None) -> None:
+        """Native stop button on a ``processing`` agent session: run it as ``/stop`` from the clicking
+        user in that thread, so authorization, session lookup and the status clear (Slack leaves the
+        session ``processing`` until the app moves it) are the slash command's."""
+        await self._handle_slash_command({
+            "command": "/stop", "user_id": event.get("user") or "",
+            "channel_id": event.get("channel") or "", "team_id": self._event_team_id(event, body),
+            "thread_ts": event.get("thread_ts")})
 
     async def _handle_app_context_changed(self, event: dict, body: Optional[dict] = None) -> None:
         """Cache the current Agent-view context without entering the agent loop."""
