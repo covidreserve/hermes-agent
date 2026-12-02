@@ -1902,7 +1902,7 @@ def _latest_rate_limited_model(conn: sqlite3.Connection, task_id: str) -> Option
 
 
 def _route_leaves_limited_model(
-    conn: sqlite3.Connection, task_id: str, route: Optional["_kbr.RouteDecision"],
+    conn: sqlite3.Connection, task_id: str, route: Optional[_kbr.RouteDecision],
 ) -> bool:
     """True when ``route`` moves the card OFF the model its last run was rate-limited
     on, so the ``rate_limit_cooldown`` guard would only idle it."""
@@ -1915,9 +1915,9 @@ def _route_leaves_limited_model(
 
 
 def _lane_route(
-    conn: sqlite3.Connection, routing: Optional["_kbr.RoutingContext"], task_id: str,
+    conn: sqlite3.Connection, routing: Optional[_kbr.RoutingContext], task_id: str,
     assignee: Optional[str], lane: str,
-) -> Optional["_kbr.RouteDecision"]:
+) -> Optional[_kbr.RouteDecision]:
     """Routing decision for one ready/review row (None when routing is off)."""
     if routing is None:
         return None
@@ -1928,7 +1928,7 @@ def _lane_route(
 
 
 def _routed_guard(
-    conn: sqlite3.Connection, task_id: str, lane: str, route: Optional["_kbr.RouteDecision"],
+    conn: sqlite3.Connection, task_id: str, lane: str, route: Optional[_kbr.RouteDecision],
 ) -> Optional[str]:
     """:func:`check_respawn_guard` adjusted for the route: a card whose last run hit
     a quota wall escapes the cooldown when routed to another model, and a route
@@ -1943,7 +1943,7 @@ def _routed_guard(
     return guard_reason
 
 
-def _record_route(conn: sqlite3.Connection, task: "Task", route: "_kbr.RouteDecision") -> None:
+def _record_route(conn: sqlite3.Connection, task: Task, route: _kbr.RouteDecision) -> None:
     """``routed`` event on the claimed run: the board-side record of which model
     ran each attempt (read back by the rate-limit history in ``kanban_routing``).
     Best-effort — bookkeeping must never block a spawn."""
@@ -1954,7 +1954,7 @@ def _record_route(conn: sqlite3.Connection, task: "Task", route: "_kbr.RouteDeci
         _kb._log.debug("kanban routing: could not record route for %s", task.id, exc_info=True)
 
 
-def _record_routing_hold(conn: sqlite3.Connection, task_id: str, route: Optional["_kbr.RouteDecision"]) -> None:
+def _record_routing_hold(conn: sqlite3.Connection, task_id: str, route: Optional[_kbr.RouteDecision]) -> None:
     """``routing_held`` event, once per hold streak (not every 60 s tick)."""
     try:
         last = conn.execute(
@@ -1988,7 +1988,7 @@ def _dispatch_lane_task(
     spawn_fn,
     per_profile_cap: Optional[int],
     per_profile_running: dict[str, int],
-    routing: Optional["_kbr.RoutingContext"] = None,
+    routing: Optional[_kbr.RoutingContext] = None,
 ) -> bool:
     """Guard, claim, resolve the workspace and spawn one ready/review row.
     Returns True when a spawn slot was consumed (real or ``dry_run``); every
@@ -2218,7 +2218,7 @@ def _any_spawnable_review(
     *,
     per_profile_cap: Optional[int] = None,
     per_profile_running: Optional[dict[str, int]] = None,
-    routing: Optional["_kbr.RoutingContext"] = None,
+    routing: Optional[_kbr.RoutingContext] = None,
 ) -> bool:
     """Mirror review dispatch gates before reserving ready-lane capacity.
 
@@ -2261,7 +2261,7 @@ def _resolve_default_assignee(default_assignee: Optional[str]) -> Optional[str]:
     return name
 
 
-def _routing_context(conn: sqlite3.Connection) -> Optional["_kbr.RoutingContext"]:
+def _routing_context(conn: sqlite3.Connection) -> Optional[_kbr.RoutingContext]:
     """Per-tick ``kanban.routing`` context, or None when routing is off/unreadable
     (re-read every tick: config loads are mtime-cached, edits apply live)."""
     try:

@@ -455,9 +455,7 @@ def apply_route(task: Any, decision: Optional[RouteDecision]) -> None:
     cand = decision.candidate
     task.model_override = cand.model
     task.provider_override = cand.provider
-    if decision.source == "review":
-        task.reasoning_effort = cand.reasoning
-    elif cand.reasoning and not getattr(task, "reasoning_effort", None):
+    if decision.source == "review" or (cand.reasoning and not getattr(task, "reasoning_effort", None)):
         task.reasoning_effort = cand.reasoning
 
 
