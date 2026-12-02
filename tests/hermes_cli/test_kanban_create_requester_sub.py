@@ -22,6 +22,9 @@ def kanban_home(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     for k in ("HERMES_SESSION_KEY", "HERMES_KANBAN_TASK", "HERMES_SESSION_THREAD_ID"):
         monkeypatch.delenv(k, raising=False)
+    # Session ContextVars bound by earlier tests in this worker win over os.environ.
+    from gateway.session_context import reset_session_vars
+    reset_session_vars()
     kb.init_db()
     return home
 
