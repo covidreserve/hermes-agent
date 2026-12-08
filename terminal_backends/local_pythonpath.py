@@ -120,12 +120,12 @@ def _get_hermes_site_packages(env: dict) -> list[Path]:
         local._hermes_site_packages = list(result)
     result = list(local._hermes_site_packages)
 
+    from pm.environments import activated_site_packages, site_packages
     runtime_venv = _validated_runtime_venv(env)
-    if runtime_venv is not None:
-        from pm.environments import site_packages
-        runtime_site_packages = site_packages(runtime_venv)
-        if not any(_same_path(runtime_site_packages, existing) for existing in result):
-            result.append(runtime_site_packages)
+    for owned in (site_packages(runtime_venv) if runtime_venv is not None else None,
+                  activated_site_packages):
+        if owned is not None and not any(_same_path(owned, existing) for existing in result):
+            result.append(owned)
     return result
 
 

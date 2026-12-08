@@ -596,6 +596,12 @@ def _skip_foreign_environment(project_root: Path, environment: Path, built: tupl
         mismatch, *built)
 
 
+# The site-packages activate_dependencies() put on this process's PYTHONPATH. It stays this
+# process's own after an install commits a newer generation, so child-env stripping must still
+# recognise it (committed_venv() would name the new one and let this one leak into children).
+activated_site_packages: Path | None = None
+
+
 def activate_dependencies(project_root: Path) -> None:
     """Select the committed tree at process boot, before third-party imports.
 
@@ -652,6 +658,8 @@ def activate_dependencies(project_root: Path) -> None:
     site.addsitedir(str(selected))
     sys.path[:] = [str(project_root.resolve()), str(selected),
                    *[entry for entry in sys.path if Path(entry).resolve() != selected.resolve()]]
+    global activated_site_packages
+    activated_site_packages = selected
     os.environ["PYTHONPATH"] = os.pathsep.join([str(project_root.resolve()), str(selected)])
     os.environ.pop("VIRTUAL_ENV", None)
     # The venv's own `hermes`/`hermes-acp` console scripts are editable installs bound to

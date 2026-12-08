@@ -658,6 +658,20 @@ def test_runtime_provenance_is_independent_of_aliases_and_virtual_env(child_env,
     assert base["VIRTUAL_ENV"] == str(user_venv)
 
 
+def test_activated_generation_stays_owned_after_a_newer_commit(child_env, monkeypatch):
+    """An install that commits a new generation under a running process must not make the
+    generation the process activated look user-owned: it would leak into every child."""
+    activated = child_env / "environments/old/venv/lib/python3.14/site-packages"
+    committed = child_env / "environments/new/venv"
+    monkeypatch.setattr("pm.environments.activated_site_packages", activated)
+    monkeypatch.setattr(pp, "_validated_runtime_venv", lambda env: committed)
+    monkeypatch.setattr(local, "_in_venv", False)
+    monkeypatch.setattr(local, "_hermes_site_packages", None)
+    env = {"PYTHONPATH": os.pathsep.join([str(activated), "/user/lib"])}
+    pp._strip_hermes_owned_pythonpath(env)
+    assert env["PYTHONPATH"] == "/user/lib"
+
+
 @pytest.mark.usefixtures("child_env")
 def test_sealed_payload_venv_is_runtime_provenance_without_facts(tmp_path, monkeypatch):
     """A sealed payload boots its store interpreter (not a venv) on its shipped venv
