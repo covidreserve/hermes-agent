@@ -301,6 +301,23 @@
     } catch (_e) { /* ignore quota / private mode */ }
   }
 
+  // /kanban?task=<id> opens that card's drawer (page comments on the site link here).
+  const TASK_URL_PARAM = "task";
+
+  function readLinkedTaskId() {
+    return new URLSearchParams(window.location.search).get(TASK_URL_PARAM) || null;
+  }
+
+  // Mirrors the open drawer into the URL. replaceState keeps the router's history
+  // state and adds no history entry, so Back still leaves the page.
+  function writeLinkedTaskId(taskId) {
+    const url = new URL(window.location.href);
+    if ((url.searchParams.get(TASK_URL_PARAM) || null) === taskId) return;
+    if (taskId) url.searchParams.set(TASK_URL_PARAM, taskId);
+    else url.searchParams.delete(TASK_URL_PARAM);
+    window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+  }
+
   function withBoard(url, board) {
     // Always append ?board=<slug> when we have one picked — including
     // "default". Omitting the param would fall through to the backend's
@@ -650,7 +667,7 @@
     const [laneByProfile, setLaneByProfile] = useState(true);
     const [configApplied, setConfigApplied] = useState(false);
 
-    const [selectedTaskId, setSelectedTaskId] = useState(null);
+    const [selectedTaskId, setSelectedTaskId] = useState(readLinkedTaskId);
     const [selectedIds, setSelectedIds] = useState(() => new Set());
     const [lastSelectedId, setLastSelectedId] = useState(null);
     const [failedIds, setFailedIds] = useState(() => new Set());
@@ -683,6 +700,9 @@
         })
         .catch(function () { setConfig({ render_markdown: true }); });
     }, []);  // eslint-disable-line react-hooks/exhaustive-deps
+
+    // --- keep ?task= in step with the open drawer ---------------------------
+    useEffect(function () { writeLinkedTaskId(selectedTaskId); }, [selectedTaskId]);
 
     // --- fetch full board ---------------------------------------------------
     const loadBoard = useCallback(() => {
