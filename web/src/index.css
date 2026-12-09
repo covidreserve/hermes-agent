@@ -153,6 +153,17 @@ code, kbd, pre, samp, .font-mono, .font-mono-ui {
   }
 }
 
+/* iOS Safari zooms in when a focused field's text is under 16px and stays
+   zoomed, which pushes the fixed top bar off screen and enlarges every
+   button. Unlayered, so it wins over the Tailwind text-size utilities. */
+@media (max-width: 1023px) and (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: max(16px, 1em);
+  }
+}
+
 /* Nousnet's hermes-agent layout bumps `small` and `code` to readable
    dashboard sizes. Keep in sync. */
 small { font-size: 1.0625rem; }
