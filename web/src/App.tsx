@@ -526,8 +526,10 @@ export default function App() {
 
       <header
         className={cn(
-          "lg:hidden fixed top-0 left-0 right-0 z-40 min-h-14",
-          "flex items-center gap-2 px-4 py-2",
+          "lg:hidden fixed top-0 left-0 right-0 z-40",
+          // Below the phone status bar: viewport-fit=cover lets the page draw under it.
+          "min-h-[calc(--spacing(14)+env(safe-area-inset-top,0px))]",
+          "flex items-center gap-2 px-4 pb-2 pt-[calc(--spacing(2)+env(safe-area-inset-top,0px))]",
           "border-b border-current/20",
           "bg-background-base",
         )}
@@ -571,7 +573,7 @@ export default function App() {
           fixed lg:hidden header is h-14/z-40; previously each banner carried
           its own mt-14 AND the content kept pt-14, so two visible banners
           stacked three offsets (NS-656 review P3). One spacer, applied once. */}
-      <div aria-hidden className="h-14 shrink-0 lg:hidden" />
+      <div aria-hidden className="h-[calc(--spacing(14)+env(safe-area-inset-top,0px))] shrink-0 lg:hidden" />
       <PluginSlot name="header-banner" />
       <ShellNotices status={sidebarStatus} />
 
@@ -582,6 +584,7 @@ export default function App() {
             aria-label={t.app.navigation}
             className={cn(
               "fixed top-0 left-0 z-50 flex h-dvh max-h-dvh w-64 min-h-0 flex-col font-sans",
+              "pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] lg:pt-0 lg:pb-0",
               "border-r border-current/20",
               "bg-background-base",
               "transition-[transform] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]",
@@ -736,7 +739,7 @@ export default function App() {
                 "relative z-2 flex min-w-0 min-h-0 flex-1 flex-col",
                 "px-3 sm:px-6",
                 isChatRoute
-                  ? "pb-0 pt-1 sm:pt-2 lg:pt-4"
+                  ? "pb-[env(safe-area-inset-bottom,0px)] pt-1 sm:pt-2 lg:pb-0 lg:pt-4"
                   : "pt-2 sm:pt-4 lg:pt-6",
                 isDocsRoute && "min-h-0 flex-1",
               )}
