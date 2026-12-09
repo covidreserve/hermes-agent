@@ -7,7 +7,7 @@ context-local secret scope: ``set_secret_scope(mapping)`` installs the active
 profile's secrets for the current task (a contextvar, so it propagates into the
 agent's worker thread via ``copy_context()``); ``get_secret(name)`` reads from
 it and, when multiplexing is active with no scope set, RAISES rather than
-falling back to ``os.environ``. Design: ``website/docs/developer-guide/multiplexing-gateway.md``.
+falling back to ``os.environ``. Design: ``apps/docs/content/en/developer-guide/multiplexing-gateway.md``.
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import codecs
 import os
 import threading
 from collections import OrderedDict
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from pathlib import Path
 from typing import Callable, Dict, Mapping, Optional, Tuple
@@ -87,13 +88,54 @@ def serves_routed_profile() -> bool:
     mirror cannot flip this predicate."""
     if is_multiplex_active():
         return True
-    from hermes_constants import get_hermes_home_override, get_routing_process_hermes_home, hermes_home_key
-    own = hermes_home_key(get_routing_process_hermes_home())
+    from hermes_constants import get_routing_process_hermes_home, hermes_home_key
     bound = _bound_secrets()
-    if bound is not None and bound.profile_home and hermes_home_key(bound.profile_home) != own:
+    if bound is not None and bound.profile_home and (
+            hermes_home_key(bound.profile_home) != hermes_home_key(get_routing_process_hermes_home())):
         return True
+    return override_names_routed_home()
+
+
+def override_names_routed_home() -> bool:
+    """True when a HERMES_HOME override names a home other than the process's launch home."""
+    from hermes_constants import get_hermes_home_override, get_routing_process_hermes_home, hermes_home_key
     override = get_hermes_home_override()
-    return override is not None and hermes_home_key(override) != own
+    return override is not None and hermes_home_key(override) != hermes_home_key(get_routing_process_hermes_home())
+
+
+def override_home_secret(name: str) -> Optional[str]:
+    """*name* as the HERMES_HOME override's own scope would hold it (its ``.env``, secret sources,
+    managed ``.env`` last), for a read that runs under that override with no scope bound; None when
+    that profile does not hold it, never the launch profile's ``os.environ`` value."""
+    from hermes_constants import get_hermes_home_override, hermes_home_key
+    override = get_hermes_home_override()
+    if not override:
+        return None
+    memo = _OVERRIDE_SCOPE_MEMO.get()
+    if memo is None:
+        return build_profile_secret_scope(Path(override)).get(name)
+    key = hermes_home_key(override)
+    if key not in memo:
+        memo[key] = build_profile_secret_scope(Path(override))
+    return memo[key].get(name)
+
+
+# One config read (expansion, its env snapshot, a cache-hit check) resolves many refs; building the
+# override home's scope per ref re-read its .env and secret sources once per reference.
+_OVERRIDE_SCOPE_MEMO: ContextVar[Optional[dict[str, dict[str, str]]]] = ContextVar(
+    "_OVERRIDE_SCOPE_MEMO", default=None)
+
+
+@contextmanager
+def override_scope_read():
+    """Within this block (also usable as a decorator) ``override_home_secret`` builds each override
+    home's scope at most once; nested blocks share the outermost memo."""
+    token = _OVERRIDE_SCOPE_MEMO.set({}) if _OVERRIDE_SCOPE_MEMO.get() is None else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _OVERRIDE_SCOPE_MEMO.reset(token)
 
 
 def _bound_secrets():
@@ -273,7 +315,7 @@ def get_secret(name: str, default: Optional[str] = None) -> Optional[str]:
             f"while multiplexing is on. This credential read must run inside a "
             f"set_secret_scope(...) block (the per-turn / per-adapter profile "
             f"scope). Reading os.environ here would risk leaking another "
-            f"profile's value. See website/docs/developer-guide/multiplexing-gateway.md "
+            f"profile's value. See apps/docs/content/en/developer-guide/multiplexing-gateway.md "
             f"(Workstream A).",
         )
     return _environ_or(name, default)
