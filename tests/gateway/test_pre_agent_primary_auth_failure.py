@@ -241,6 +241,34 @@ def test_a_channel_override_to_another_provider_drops_the_primary_failure():
     assert not getattr(agent, "_pending_fallback_notice", None)
 
 
+def _channel_provider_exhausted(**kw):
+    if kw.get("requested") == "openai-codex":  # the channel's own provider: its pool is out of quota
+        raise AuthError("Codex provider quota exhausted (429); retry after 272414s.", provider="openai-codex")
+    return dict(_FALLBACK)  # the default route, resolved from config.yaml
+
+
+def test_a_channel_provider_that_does_not_resolve_runs_the_default_route_and_says_so():
+    """A channel pinned to a provider whose quota or credentials are gone (``channel_overrides``) runs the
+    turn on the default route and its ``fallback_providers`` chain, as an unavailable ``/model`` provider
+    does, and names the channel's route in the fallback notice. Before, the resolution error failed the turn."""
+    runner = _runner_with_real_runtime_resolution()
+    runner._serving_channel_config = lambda _source: object()
+    channel = SimpleNamespace(model="gpt-6.1-sol", provider="openai-codex")
+    agent = _run(runner, _ctx(_AgentWithRoute),
+                 patch("hermes_cli.runtime_provider.resolve_runtime_provider", side_effect=_channel_provider_exhausted),
+                 patch("hermes_cli.runtime_provider._get_model_config",
+                       return_value={"provider": "anthropic", "default": "claude-sonnet-5"}),
+                 patch("gateway.run._resolve_gateway_model", return_value="claude-sonnet-5"),
+                 patch("gateway.run._get_channel_override", return_value=channel))
+    assert (agent.model, agent.provider, agent.base_url) == ("claude-sonnet-5", "anthropic", "u")
+    assert agent._pre_agent_fallback
+    assert agent._pre_agent_primary_route == {"provider": "openai-codex", "model": "gpt-6.1-sol"}
+    assert "openai-codex/gpt-6.1-sol" in agent._pending_fallback_notice
+    assert "anthropic/claude-sonnet-5" in agent._pending_fallback_notice
+    # The default route itself resolved: no login failure of its own to report.
+    assert agent._primary_auth_failure is None
+
+
 @pytest.mark.parametrize("via", ["channel", "once", "api"])
 def test_an_explicit_route_that_matches_the_backup_exactly_is_not_a_fallback(via):
     """A channel's own provider, ``/model --once`` or an API request that selects the backup's very route is the

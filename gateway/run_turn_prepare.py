@@ -254,20 +254,29 @@ def _channel_override(runner, source):
     ) if cfg else None
 
 
-def _resolve_channel_runtime(runner, source, model, runtime_kwargs, keep_model=False) -> tuple[str, dict]:
+def _resolve_channel_runtime(runner, source, model, runtime_kwargs, keep_model=False) -> tuple[str, dict, Optional[dict]]:
+    """Apply ``source``'s channel override to the resolved route. Returns ``(model, runtime_kwargs,
+    unavailable)``: when the channel's own provider does not resolve (quota or credentials gone),
+    ``unavailable`` names the channel's route and the turn keeps the route passed in (the default
+    route and its fallback chain), as an unavailable session ``/model`` provider does."""
     from gateway.run import _resolve_runtime_agent_kwargs_for_provider
 
     ch = _channel_override(runner, source)
-    if ch:
-        if ch.model and not (keep_model and not ch.provider):  # a fallback entry's model outranks a provider-less one
-            model = ch.model
-        if ch.provider:
-            runtime_kwargs = _resolve_runtime_agent_kwargs_for_provider(ch.provider, target_model=model or None)
-            ch_runtime_model = runtime_kwargs.pop("model", None)
-            # Adopt the provider's bundled model only when the override named none.
-            if ch_runtime_model and not ch.model:
-                model = ch_runtime_model
-    return model, runtime_kwargs
+    if not ch:
+        return model, runtime_kwargs, None
+    ch_model = ch.model if ch.model and not (keep_model and not ch.provider) else model  # a fallback entry's model outranks a provider-less one
+    if not ch.provider:
+        return ch_model, runtime_kwargs, None
+    try:
+        ch_runtime = _resolve_runtime_agent_kwargs_for_provider(ch.provider, target_model=ch_model or None)
+    except Exception as exc:
+        logger.warning("Channel override provider %s unavailable: %s", ch.provider, exc, exc_info=True)
+        return model, runtime_kwargs, {"provider": ch.provider, "model": ch_model}
+    ch_runtime_model = ch_runtime.pop("model", None)
+    # Adopt the provider's bundled model only when the override named none.
+    if ch_runtime_model and not ch.model:
+        ch_model = ch_runtime_model
+    return ch_model, ch_runtime, None
 
 
 class GatewayTurnPrepareMixin:
@@ -381,9 +390,21 @@ class GatewayTurnPrepareMixin:
             notice = pre_agent_fallback_notice(
                 unavailable_override["provider"], unavailable_override.get("model"), runtime_kwargs.get("provider"), model)
         replaced = bool(ch and ch.provider)  # the channel's own provider selected the route, whatever it resolved to
-        model, runtime_kwargs = _resolve_channel_runtime(self, source, model, runtime_kwargs, keep_model=fell_back)
+        model, runtime_kwargs, unavailable_channel = _resolve_channel_runtime(
+            self, source, model, runtime_kwargs, keep_model=fell_back)
+        if unavailable_channel and not (override and override.get("provider")):
+            # The channel's provider would have selected the route but did not resolve: the turn runs the route
+            # resolved above (the default route and its fallback chain), as for an unavailable session /model.
+            replaced = False
+        else:
+            unavailable_channel = None  # a session /model provider outranks the channel's
         if override and skey and not (fell_back and not replaced):
             model, runtime_kwargs = self._apply_session_model_override(skey, model, runtime_kwargs)
+        if unavailable_channel and not unavailable_override:  # a failed session /model is the route it stands in for
+            from hermes_cli.fallback_config import pre_agent_fallback_notice
+            notice = pre_agent_fallback_notice(
+                unavailable_channel["provider"], unavailable_channel["model"], runtime_kwargs.get("provider"), model)
+            primary_route = unavailable_channel
         # A channel's own provider or the session's /model replaced the route resolution fell back to.
         set_pending_primary_auth_failure(failure_for_route(primary_auth_failure, resolved_route, runtime_kwargs))
         if record_notice:  # with the route the fallback stands in for, kept on the session (#167360)
