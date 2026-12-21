@@ -112,13 +112,15 @@ def reap_cgroup(cgroup_path: str | None = None) -> int | None:
     return killed
 
 
-def reap_foreground_scopes() -> bool:
-    """Stop the foreground scopes of every gateway PID that is no longer alive.
+def reap_gateway_scopes() -> bool:
+    """Stop the foreground and agent-turn scopes of every gateway PID that is no longer alive.
 
     A foreground ``terminal`` command runs in ``hermes-fg-<gateway pid>-*.scope``
     (see #70716), which neither this unit's ``KillMode=`` nor the cgroup reap above
     reaches: the gateway stops its own scopes from inside the process, so a gateway that
-    was SIGKILLed never runs that funnel, and the next gateway has a new PID.
+    was SIGKILLed never runs that funnel, and the next gateway has a new PID. An agent turn
+    runs in ``hermes-turn-<gateway pid>-*.scope``; this sweep alone stops what a turn left
+    there (its background jobs), after the gateway has settled its turns.
 
     The units are *enumerated* rather than derived from the gateway's PID record, because
     ``$MAINPID`` is unset in ``ExecStopPost`` (``man systemd.service``; measured on
@@ -133,9 +135,9 @@ def reap_foreground_scopes() -> bool:
     unreachable manager or an unnameable unit means no stop, and enqueuing a stop is
     not proof that the scope is gone before ``Restart=`` starts the next gateway.
     """
-    from terminal_backends.local import sweep_dead_foreground_scopes
+    from terminal_backends.local import sweep_dead_gateway_scopes
 
-    return sweep_dead_foreground_scopes() > 0
+    return sweep_dead_gateway_scopes() > 0
 
 
 def main() -> int:
@@ -150,9 +152,9 @@ def main() -> int:
         return 1
     killed = reap_cgroup()
     # Only after a permitted reap: the one refusal above means a live gateway is in
-    # this cgroup, and its foreground scopes must not be stopped.
+    # this cgroup, and its scopes must not be stopped.
     if killed is not None:
-        reap_foreground_scopes()
+        reap_gateway_scopes()
     return 1 if killed is None else 0
 
 

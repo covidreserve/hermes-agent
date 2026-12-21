@@ -2,6 +2,7 @@
 ``systemd-run --user --scope`` argv that places a child (cron job, kanban worker, background command)
 outside the gateway cgroup, and the stop that reaps a scope's whole cgroup."""
 
+import functools
 import logging
 import os
 import platform
@@ -143,17 +144,20 @@ def _worker_memory_max_bytes() -> int:
                 *_memory_overrides()])
 
 
-def _systemd_scope_argv(binary: str, unit_name: str, *argv: str, memory_max: bool = True) -> list[str]:
+def _systemd_scope_argv(binary: str, unit_name: str, *argv: str, memory_max: bool = True,
+                        oom_policy_continue: bool = False) -> list[str]:
     """``systemd-run --user --scope`` argv shared by the probe and real spawns.
     ``--collect`` self-cleans the scope after exit; ``--unit`` names it for systemctl.
-    No ``OOMPolicy=``: transient scopes reject it on systemd <253 (#102486).
+    No ``OOMPolicy=`` by default: transient scopes reject it on systemd <253 (#102486), so
+    ``oom_policy_continue`` is only for callers that asked ``_scope_oom_policy_supported``.
     ``--expand-environment=no`` keeps the command byte-identical (#132385).
     ``memory_max=False`` keeps the separate cgroup but no worker cap (foreground commands)."""
     no_expand = ["--expand-environment=no"] if _SYSTEMD_RUN_NO_EXPAND else []
     limit = ["--property", f"MemoryMax={_worker_memory_max_bytes()}"] if memory_max else []
+    oom_policy = ["--property", "OOMPolicy=continue"] if oom_policy_continue else []
     return [
         binary, "--user", "--scope", "--quiet", *no_expand, "--unit", unit_name, "--collect",
-        "--property", "MemoryAccounting=yes", *limit,
+        "--property", "MemoryAccounting=yes", *limit, *oom_policy,
         "--", *argv,
     ]
 
@@ -288,6 +292,25 @@ def _systemd_run_user_scope_available() -> bool:
         return available
 
 
+@functools.cache
+def _scope_oom_policy_supported() -> bool:
+    """True if this systemd accepts ``OOMPolicy=`` on a transient scope (253, or a distribution
+    backport). Asked separately from the availability probe, whose verdict it must never cost."""
+    import shutil
+
+    binary = shutil.which("systemd-run")
+    if binary is None:
+        return False
+    try:
+        return subprocess.run(
+            _systemd_scope_argv(binary, f"hermes-probe-oom-{os.getpid()}-{uuid.uuid4().hex[:8]}",
+                                "/bin/sh", "-c", "exit 0", oom_policy_continue=True),
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=3, env=systemd_user_bus_env(), check=False,
+        ).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _is_supervised_gateway_process() -> bool:
     """Whether this process is the live, supervised Hermes gateway itself.
     Supervisor markers and ``_HERMES_GATEWAY`` are inherited by every descendant (and
@@ -309,7 +332,8 @@ def _is_supervised_gateway_process() -> bool:
 
 
 def _build_systemd_scope_argv(shell_argv: list[str], unit_suffix: str, *,
-                              prefix: str = "hermes-worker", memory_max: bool = True) -> list[str]:
+                              prefix: str = "hermes-worker", memory_max: bool = True,
+                              oom_policy_continue: bool = False) -> list[str]:
     """Wrap *shell_argv* in a ``systemd-run --user --scope`` invocation with its own
     memory accounting, so an OOM in the worker cannot kill the gateway cgroup, and make it
     the kernel's preferred victim when the whole host runs out (``_OOM_PREFERENCE_PREFIX``).
@@ -324,7 +348,7 @@ def _build_systemd_scope_argv(shell_argv: list[str], unit_suffix: str, *,
         # Caller should have probed availability; never pass None into Popen anyway.
         return shell_argv
     return _systemd_scope_argv(binary, f"{prefix}-{unit_suffix}", *_OOM_PREFERENCE_PREFIX, *shell_argv,
-                               memory_max=memory_max)
+                               memory_max=memory_max, oom_policy_continue=oom_policy_continue)
 
 
 _scope_degraded_warned: set[str] = set()
@@ -351,6 +375,10 @@ _CRON_DEGRADED_CONSEQUENCE = (
     "cron children are dispatched as direct external subprocesses without restart-safe "
     "cgroup isolation (killed if the gateway restarts mid-job). Set "
     "cron.require_restart_safe_scope=true in config.yaml to fail closed instead."
+)
+_TURN_DEGRADED_CONSEQUENCE = (
+    "agent turns share the gateway cgroup without a memory limit, so a runaway command can take the "
+    "gateway down. Give this user a session bus (`loginctl enable-linger <user>`)."
 )
 _UNIT_DEGRADED_CONSEQUENCE = (
     "workers are spawned unmanaged inside this systemd unit's cgroup and will be KILLED when the "
@@ -399,6 +427,7 @@ def scoped_spawn_lost_user_bus(spawn_env: dict[str, str]) -> bool:
 def restart_safe_gateway_child_argv(
     command: list[str], *, unit_suffix: str, require_restart_safe_scope: bool,
     outlives_parent: bool = False, degraded_consequence: str = _CRON_DEGRADED_CONSEQUENCE,
+    prefix: str = "hermes-worker", survive_oom_kill: bool = False,
 ) -> GatewayChildDispatch:
     """Place a managed-systemd gateway child outside the gateway cgroup.
 
@@ -419,6 +448,9 @@ def restart_safe_gateway_child_argv(
     degrades with a loud warning instead of refusing: a long-lived
     ``Type=simple`` sequencer without linger keeps working. A cron job blocks its
     caller until it finishes and never needs this.
+
+    ``survive_oom_kill=True`` keeps the rest of the scope running after an OOM kill in it, where
+    this systemd can (``_scope_oom_policy_supported``).
     """
     if not _IS_LINUX:
         return GatewayChildDispatch("in_process", command)
@@ -446,10 +478,53 @@ def restart_safe_gateway_child_argv(
             f"/run/user/{os.getuid()}/bus). On a system-level service install, run "  # windows-footgun: ok — behind the _IS_LINUX return above
             "`sudo loginctl enable-linger <gateway-user>` and restart the gateway."
         )
-    scoped = _build_systemd_scope_argv(command, unit_suffix=unit_suffix)
+    scoped = _build_systemd_scope_argv(command, unit_suffix=unit_suffix, prefix=prefix,
+                                       oom_policy_continue=survive_oom_kill and _scope_oom_policy_supported())
     if scoped == command:
         return _degrade("systemd-run disappeared after the availability probe")
     return GatewayChildDispatch("scoped", scoped)
+
+
+# What an agent turn runs in: a managed worker with everything it starts, or the ``execute_code``
+# kernel of a turn that runs inside the gateway. The gateway's PID follows the prefix, so the
+# ExecStopPost sweep (``sweep_dead_gateway_scopes``) can tell which gateway issued a unit.
+TURN_SCOPE_PREFIX = "hermes-turn"
+
+
+class TurnSpawn(NamedTuple):
+    """How to start a turn's process: ``env`` is None when it inherits this process's environment."""
+
+    argv: list[str]
+    env: Optional[dict[str, str]]
+
+
+def turn_scope_spawn(argv: list[str], env: Optional[dict[str, str]], *, label: str) -> TurnSpawn:
+    """Place a turn's process in its own memory-capped scope when this process is the supervised gateway.
+
+    ``--scope`` execs the command in place, so the child keeps the Popen's PID, start time, process
+    group and stdio. An OOM kills the largest process in the scope and leaves the rest running
+    where systemd supports it, so the turn survives its own runaway command. Elsewhere, and
+    without a reachable user manager, the command is returned unwrapped.
+    """
+    given = dict(os.environ if env is None else env)
+    # Only systemd-run needs the user bus: the command gets back exactly the variables it was given
+    # (a Bot Desktop's private bus, #125830; none at all in a kernel's scrubbed environment).
+    bus_names = ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR")
+    unset = [arg for name in bus_names if name not in given for arg in ("-u", name)]
+    command = ["env", *unset, *(f"{name}={given[name]}" for name in bus_names if name in given), *argv]
+    dispatch = restart_safe_gateway_child_argv(
+        # Random suffix: a scope leaked past a restart must not collide with a gateway reusing the PID.
+        command, unit_suffix=f"{os.getpid()}-{label}-{uuid.uuid4().hex[:8]}", prefix=TURN_SCOPE_PREFIX,
+        require_restart_safe_scope=False, degraded_consequence=_TURN_DEGRADED_CONSEQUENCE, survive_oom_kill=True)
+    if dispatch.mode != "scoped":
+        return TurnSpawn(argv, env)
+    # The probe verdict is cached: run unwrapped when the bus is gone since.
+    if scoped_spawn_lost_user_bus(given):
+        _warn_scope_degraded_once("managed gateway: user D-Bus session is gone", consequence=_TURN_DEGRADED_CONSEQUENCE)
+        return TurnSpawn(argv, env)
+    # Derived without an inherited address, which would pass for a live one.
+    given.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    return TurnSpawn(dispatch.argv, systemd_user_bus_env(given))
 
 
 def list_systemd_user_scope_units(pattern: str) -> list[str]:

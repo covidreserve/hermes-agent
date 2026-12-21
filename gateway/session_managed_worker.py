@@ -794,12 +794,17 @@ def _worker_launch(authority, row, policy):
     (derived from this process's environ: a system-level unit inherits no session variables) over
     the worker's own env. Without a scope there (``degraded``) the restart kills the worker anyway,
     so it is not detachable and keeps the ordinary Stop. Everywhere else ``start_new_session``
-    already detaches it, with ``_worker_env`` unchanged."""
+    already detaches it, with ``_worker_env`` unchanged.
+
+    A worker that is not to outlive the gateway gets a turn scope instead (``turn_scope_spawn``): everything
+    it starts shares that memory limit, so its runaway command is never charged to the gateway."""
     argv, env = [sys.executable, '-m', 'agent.managed_worker'], _worker_env(authority)
     from gateway.session_detached_workers import detach_enabled
+    from gateway.systemd_scope import restart_safe_gateway_child_argv, systemd_user_bus_env, turn_scope_spawn
     if policy is None or not detach_enabled(policy):
-        return argv, env, False
-    from gateway.systemd_scope import restart_safe_gateway_child_argv, systemd_user_bus_env
+        card = json.loads(getattr(policy, 'kanban_json', None) or 'null')
+        spawn = turn_scope_spawn(argv, env, label=f"kanban-{card['task_id']}" if card else 'session')
+        return spawn.argv, spawn.env, False
     dispatch = restart_safe_gateway_child_argv(argv, unit_suffix='mw-' + row['admission_id'][:12],
                                                require_restart_safe_scope=False,
                                                degraded_consequence=_UNSCOPED_DETACH_CONSEQUENCE)
