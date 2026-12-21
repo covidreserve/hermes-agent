@@ -157,8 +157,10 @@ class GatewayBusySessionMixin:
         prompt, pinned_source = self._pinned_channel_inputs(session_key, None, source, internal=True)
         running = self._session_state(session_key).turn.running_event()
         actor = running if getattr(running, "user_id", None) is not None else getattr(running, "source", None)
-        return MessageEvent(text=text, source=pinned_source, channel_prompt=prompt, allow_gateway_control=False,
-                            user_id=getattr(actor, "user_id", None), user_name=getattr(actor, "user_name", None))
+        event = MessageEvent(text=text, source=pinned_source, channel_prompt=prompt, allow_gateway_control=False,
+                             user_id=getattr(actor, "user_id", None), user_name=getattr(actor, "user_name", None))
+        event._screened_while_busy = True  # its text passed ``pre_gateway_dispatch`` when it arrived
+        return event
 
     def _requeue_event_at_front(self, session_key: str, event: MessageEvent, adapter: Any) -> None:
         """Restore *event* at the FIFO head without dropping a staged next turn.
@@ -1174,6 +1176,10 @@ class GatewayBusySessionMixin:
                 event.source.platform.value if event.source.platform else "unknown", session_key,
             )
             return True  # handled (silently dropped); do not fall through
+        if not event.internal:
+            event._screened_while_busy = True
+            if await self._hm_pre_gateway_dispatch_hook(event, event.source) is None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                return True
         # A steered or queued follow-up never reaches _hm_admit_event, so the budget is charged here.
         if not (self._admit_bot_message_for_source(event.source) and self._admit_bot_chain(event)):
             return True

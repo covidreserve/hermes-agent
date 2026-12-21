@@ -130,12 +130,14 @@ class GatewayInboundHooksMixin:
         """Run the ``pre_gateway_dispatch`` plugin hook; None = drop, else the (maybe rewritten) event.
         Results: ``{"action": "skip"}`` → drop; ``{"action": "rewrite", "text"}`` → replace ``event.text``;
         ``allow``/None → normal dispatch. On the messaging path it runs BEFORE auth so plugins can handle
-        unauthorized senders; on the producer path (webhook/relay, ``admit_producer``) it runs AFTER the
-        delivery's authorization, which preparing its payload performs, so it never sees a refused sender.
+        unauthorized senders; on the busy path (``_handle_active_session_busy_message``) AFTER auth; on the
+        producer path (webhook/relay, ``admit_producer``) it runs AFTER the delivery's authorization, which
+        preparing its payload performs, so it never sees a refused sender.
 
-        Once per inbound message, at ingress (here, or ``admit_producer`` for webhook/relay), never
-        while an admitted row EXECUTES: a messaging turn already passed it before its commit, and a
-        local CLI/TUI/Desktop turn never fired it on main, so a skip must not drop committed input."""
+        Once per inbound message, at ingress (``_hm_admit_event``, the busy path, or ``admit_producer``
+        for webhook/relay), never while an admitted row EXECUTES: a messaging turn already passed it
+        before its commit, and a local CLI/TUI/Desktop turn never fired it on main, so a skip must not
+        drop committed input."""
         from gateway.session_ingress import executing_admission
         if executing_admission.get():
             return event
@@ -165,9 +167,10 @@ class GatewayInboundHooksMixin:
                 _new_text = _result.get("text")
                 if isinstance(_new_text, str):
                     from gateway.session_ingress_context import carry_callback
-                    if getattr(event, '_busy_observed', False):
+                    if getattr(event, '_busy_observed', False) or event._screened_while_busy:
                         # Its observer closes the hooks using this exact event. Replacing it loses
                         # the process-local admission handle assigned after this hook returns.
+                        # The adapter's busy guard likewise queues or starts the event it passed on.
                         _carry_replied_voice_answer(event, event, _new_text)
                         event.text = _new_text
                     else:
