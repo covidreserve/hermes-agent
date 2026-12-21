@@ -52,6 +52,7 @@ from gateway.platforms.helpers import (
     MessageDeduplicator, clarify_text_with_choices, inline_document_text, skipped_attachment_notice)
 from plugins.platforms.slack.adapter_config_readers import (
     _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
+from plugins.platforms.slack.bot_tokens import REVOKED_TOKEN_ERRORS, SlackBotToken, load_slack_bot_tokens
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt,
     SendResult, SUPPORTED_DOCUMENT_TYPES, SUPPORTED_VIDEO_TYPES, _TEXT_INJECT_EXTENSIONS,
@@ -1690,11 +1691,21 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         _apply_slack_proxy(client, proxy_url)
         return client
 
-    async def _authenticate_workspace(self, token: str, proxy_url: Optional[str]) -> None:
-        """``auth.test`` one bot token and register its workspace client/identity.
-        The first token wins as primary identity (cleared before reconnect)."""
-        client = self._new_web_client(token, proxy_url)
-        auth_response = await client.auth_test()
+    async def _authenticate_workspace(self, bot_token: SlackBotToken, proxy_url: Optional[str]) -> bool:
+        """``auth.test`` one bot token and register its workspace client/identity. False when Slack
+        rejects the token as dead (app removed there), so that workspace cannot keep the others
+        offline. The first live token wins as primary identity (cleared before reconnect)."""
+        client = self._new_web_client(bot_token.value, proxy_url)
+        try:
+            auth_response = await client.auth_test()
+        except Exception as exc:
+            revoked_error = next((code for code in REVOKED_TOKEN_ERRORS if _slack_error_is(exc, code)), None)
+            if revoked_error is None:
+                raise
+            logger.warning(
+                "[Slack] Skipping workspace %s: Slack rejected its bot token (%s); reinstall the app there",
+                bot_token.saved_team_id or "from SLACK_BOT_TOKEN", revoked_error)
+            return False
         team_id = auth_response.get("team_id", "")
         bot_user_id = auth_response.get("user_id", "")
         bot_name = auth_response.get("user", "unknown")
@@ -1711,6 +1722,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         self._warn_if_missing_group_dm_scopes(auth_response, team_name)
         self._warn_if_not_bot_token(auth_response, team_name)
         self._warn_if_inchannel_without_flat_reply(team_name)
+        return True
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         """Connect to Slack via Socket Mode."""
@@ -1728,7 +1740,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         proxy_url = _resolve_slack_proxy_url()
         if proxy_url:
             logger.info("[Slack] Using proxy for Slack transport: %s", safe_proxy_url_for_log(proxy_url))
-        bot_tokens = _load_slack_bot_tokens(raw_token, quiet=False)
+        bot_tokens = load_slack_bot_tokens(raw_token, quiet=False)
         lock_acquired = False
         try:
             if not self._acquire_platform_lock("slack-app-token", app_token, "Slack app token"):
@@ -1750,12 +1762,14 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             # Reset so a reconnect with dropped/rotated tokens carries no stale identities.
             self._bot_user_id = self._bot_display_name = None
             self._team_clients, self._team_bot_user_ids, self._team_bot_names = {}, {}, {}
+            live_tokens = [bot_token.value for bot_token in bot_tokens
+                           if await self._authenticate_workspace(bot_token, proxy_url)]
+            if not live_tokens:
+                raise RuntimeError("Slack rejected every bot token as revoked or invalid")
             self._app = AsyncApp(name="hermes-slack",
-                token=bot_tokens[0], client=self._new_web_client(bot_tokens[0], proxy_url),
+                token=live_tokens[0], client=self._new_web_client(live_tokens[0], proxy_url),
                 before_authorize=_slack_per_request_proxy_middleware(proxy_url))
             _apply_slack_proxy(self._app.client, proxy_url)
-            for token in bot_tokens:
-                await self._authenticate_workspace(token, proxy_url)
             self._register_bolt_handlers()
             # _running=True only once the handler is alive (watchdog needs the live
             # task); on failure keep it False so ``finally`` releases the lock.
@@ -6668,40 +6682,6 @@ _WRONG_WORKSPACE_TOKEN_ERRORS = frozenset(
         "channel_not_found"})
 
 
-def _load_slack_bot_tokens(raw_token: str, *, quiet: bool) -> list[str]:
-    """Comma-separated ``raw_token`` plus saved ``slack_tokens.json`` OAuth tokens (deduped, file
-    order). ``quiet`` (standalone): no permission warning / per-token INFO; failures swallowed."""
-    tokens = [t.strip() for t in raw_token.split(",") if t.strip()]
-    try:
-        from hermes_constants import get_hermes_home
-        tokens_file = get_hermes_home() / "slack_tokens.json"
-        present = tokens_file.exists()
-    except Exception:
-        if quiet:
-            return tokens
-        raise
-    if not present:
-        return tokens
-    try:
-        if not quiet:
-            # File holds plaintext bot tokens; warn if group/world-readable.
-            from utils import warn_if_credential_file_broadly_readable
-            warn_if_credential_file_broadly_readable(tokens_file, label="[Slack]", log=logger)
-        saved = json.loads(tokens_file.read_text(encoding="utf-8-sig"))
-        for team_id, entry in saved.items():
-            tok = entry.get("token", "") if isinstance(entry, dict) else ""
-            if tok and tok not in tokens:
-                tokens.append(tok)
-                if not quiet:
-                    team_label = (
-                        entry.get("team_name", team_id) if isinstance(entry, dict) else team_id)
-                    logger.info("[Slack] Loaded saved token for workspace %s", team_label)
-    except Exception as e:
-        if not quiet:
-            logger.warning("[Slack] Failed to read %s: %s", tokens_file, e)
-    return tokens
-
-
 def _standalone_proxy_kwargs() -> tuple[dict[str, Any], dict[str, Any]]:
     """``(session_kwargs, request_kwargs)`` for aiohttp honoring the configured proxy."""
     from gateway.platforms.base import proxy_kwargs_for_aiohttp
@@ -6888,7 +6868,7 @@ async def _standalone_send(
     # Under multiplex os.environ may hold ANOTHER profile's token: read via the secret scope.
     raw_token = getattr(pconfig, "token", None) or get_secret("SLACK_BOT_TOKEN", "")
     # Comma-separated multi-workspace list plus slack_tokens.json; no team map, so try each.
-    tokens = _load_slack_bot_tokens(str(raw_token or ""), quiet=True)
+    tokens = [bot_token.value for bot_token in load_slack_bot_tokens(str(raw_token or ""), quiet=True)]
     if not tokens:
         return send_error("Slack send failed: SLACK_BOT_TOKEN not configured", nothing_sent=True)
     token = tokens[0]

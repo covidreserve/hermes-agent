@@ -1025,10 +1025,11 @@ Tokens from this file are merged with any tokens specified via `SLACK_BOT_TOKEN`
 
 ### How it works
 
-- The **first token** in the list is the primary token, used for the Socket Mode connection (AsyncApp).
+- The **first token Slack accepts** is the primary token, used for the Socket Mode connection (AsyncApp).
 - Each token is authenticated via `auth.test` on startup. The gateway maps each `team_id` to its own `WebClient` and `bot_user_id`.
+- A workspace whose token Slack rejects as revoked or invalid (for example, its admin removed the app) is skipped with a warning naming its team ID, and the other workspaces still connect. Slack fails to start only when no token is accepted. Reinstall the app in that workspace to bring it back.
 - When a message arrives, Hermes uses the correct workspace-specific client to respond.
-- The primary `bot_user_id` (from the first token) is used for backward compatibility with features that expect a single bot identity.
+- The primary `bot_user_id` (from the first accepted token) is used for backward compatibility with features that expect a single bot identity.
 
 ---
 
