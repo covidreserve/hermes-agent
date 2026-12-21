@@ -181,6 +181,15 @@ class GatewaySessionAgentMixin:
             inline_fallback=True, session_key=self._ctx.session_key,
         )
 
+    def _turn_fallback_chain(self, turn_route) -> list | None:
+        """The fallback chain this turn's agent walks mid-turn: ``fallback_providers`` reloaded from disk
+        (not the startup snapshot, #60955), behind the default route when a channel's own provider
+        displaced it (``turn_route["default_route"]``). None while an API caller's runtime is locked."""
+        if api_runtime_locked() is not None:
+            return None
+        from hermes_cli.fallback_config import fallback_chain_with_default_route
+        return fallback_chain_with_default_route(turn_route.get("default_route"), self._runner._refresh_fallback_model())
+
     def _build_fresh_agent(self, turn_route, platform_key, combined_ephemeral, max_iterations,
                            reasoning_config, pr, skip_context_files):
         from gateway.run import _checkpoint_agent_kwargs
@@ -207,9 +216,7 @@ class GatewaySessionAgentMixin:
             user_id=src.user_id, user_id_alt=src.user_id_alt, user_name=src.user_name,
             chat_id=src.chat_id, chat_name=src.chat_name, chat_type=src.chat_type, thread_id=src.thread_id,
             gateway_session_key=ctx.session_key, persistence=getattr(runner, "persistence", None),
-            # Reload from disk — do not reuse the startup snapshot.
-            # See #60955.
-            fallback_model=None if api_runtime_locked() else self._runner._refresh_fallback_model(),
+            fallback_model=self._turn_fallback_chain(turn_route),
             skip_context_files=skip_context_files,
             # Keep the persona even with minimal context: soul identity is one small file.
             load_soul_identity=not bool(policy and policy.ignore_rules),
@@ -261,7 +268,7 @@ class GatewaySessionAgentMixin:
             with cache_lock:
                 cache.pop(ctx.session_key, None)
         if found.reused and agent is not None:
-            self._runner._apply_fallback_chain_to_agent(agent, None if locked else runner._refresh_fallback_model())
+            self._runner._apply_fallback_chain_to_agent(agent, self._turn_fallback_chain(turn_route))
             _refresh_local_compaction(agent)
         self._displaced_agent = found.evicted  # the turn runner's notice dedupe reads it
         if found.evicted is not None:

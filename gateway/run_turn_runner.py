@@ -1530,8 +1530,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # Stashed turn-locally by _resolve_session_agent_runtime when the primary's credentials failed and
             # a fallback was resolved before any agent exists (#74349); one-shot per turn.
             from agent.primary_auth_fallback import (
-                failure_for_route, fallback_for_route, route_snapshot, take_pending_fallback, take_pending_primary_auth_failure)
+                failure_for_route, fallback_for_route, route_snapshot, take_pending_default_route, take_pending_fallback,
+                take_pending_primary_auth_failure)
             pending_fallback_notice, primary_route = pending_fallback = take_pending_fallback()
+            default_route = take_pending_default_route()
             pending_primary_auth = take_pending_primary_auth_failure()
             resolved_model, resolved_route = model, route_snapshot(runtime_kwargs)
             from gateway.session_api_turn import prepare_api_runtime
@@ -1548,6 +1550,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             pending_primary_auth = failure_for_route(pending_primary_auth, resolved_route, runtime_kwargs)
             pending_fallback_notice, primary_route = (None, None) if turn_selects_route(self) else fallback_for_route(
                 pending_fallback, (resolved_model, resolved_route), model, runtime_kwargs)
+            if turn_selects_route(self) or (model, route_snapshot(runtime_kwargs)) != (resolved_model, resolved_route):
+                default_route = None  # the channel's route no longer runs: its fallback rung goes with it
             logger.debug(
                 "run_agent resolved: model=%s provider=%s session=%s",
                 model, runtime_kwargs.get("provider"), ctx.session_key or "",
@@ -1586,6 +1590,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         runner._reasoning_config = reasoning_config
         stream_consumer, stream_delta_cb, interim_cb, want_interim = self._setup_stream_consumer(platform_key)
         turn_route = runner._resolve_turn_agent_config(ctx.message, model, runtime_kwargs, tier=service_tier)
+        turn_route["default_route"] = default_route  # the agent's first fallback rung (session_execution)
         _build_started = time.monotonic()
         agent, reused_cached_agent = self._resolve_turn_agent(
             turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,

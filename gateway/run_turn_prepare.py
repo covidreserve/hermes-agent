@@ -308,9 +308,11 @@ class GatewayTurnPrepareMixin:
         from gateway.session_policy import policy_for_source
         # Every exit path starts clean: a stale notice must never attach to another session's next
         # turn (#74349). Set again below only when THIS resolution fell back.
-        from agent.primary_auth_fallback import set_pending_fallback, set_pending_primary_auth_failure
+        from agent.primary_auth_fallback import (
+            set_pending_default_route, set_pending_fallback, set_pending_primary_auth_failure)
         if record_notice:
             set_pending_fallback(None)
+            set_pending_default_route(None)
         # This turn's context only (each gateway turn runs in its own context copy), so no record_notice gate.
         set_pending_primary_auth_failure(None)
         policy = policy_for_source(self, source) if source is not None else None
@@ -390,6 +392,8 @@ class GatewayTurnPrepareMixin:
             notice = pre_agent_fallback_notice(
                 unavailable_override["provider"], unavailable_override.get("model"), runtime_kwargs.get("provider"), model)
         replaced = bool(ch and ch.provider)  # the channel's own provider selected the route, whatever it resolved to
+        from hermes_cli.fallback_config import route_fallback_entry, same_route_entry
+        default_route = route_fallback_entry(_default_model_if_unset(model, runtime_kwargs), runtime_kwargs)
         model, runtime_kwargs, unavailable_channel = _resolve_channel_runtime(
             self, source, model, runtime_kwargs, keep_model=fell_back)
         if unavailable_channel and not (override and override.get("provider")):
@@ -409,6 +413,10 @@ class GatewayTurnPrepareMixin:
         set_pending_primary_auth_failure(failure_for_route(primary_auth_failure, resolved_route, runtime_kwargs))
         if record_notice:  # with the route the fallback stands in for, kept on the session (#167360)
             set_pending_fallback(*(() if replaced else (notice, primary_route)))
+        if record_notice and replaced and not same_route_entry(default_route, route_fallback_entry(model, runtime_kwargs)):
+            # The channel's route displaced the default route: the turn falls back to it mid-turn when the
+            # channel's provider runs out, as resolution does when that provider does not resolve at all.
+            set_pending_default_route(default_route)
 
         model = _default_model_if_unset(model, runtime_kwargs)
         return _recover_or_remember_model(self, skey, model), runtime_kwargs

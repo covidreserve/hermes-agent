@@ -72,6 +72,9 @@ def cold_review_parent(runner, source, session_key, session_id):
     with policy_scope(policy, authority=authority):
         model, runtime = runner._resolve_session_agent_runtime(
             source=source, session_key=session_key, user_config=user_config)
+        from agent.primary_auth_fallback import take_pending_default_route
+        from hermes_cli.fallback_config import fallback_chain_with_default_route
+        default_route = take_pending_default_route()  # a channel route falls back to the default route
         route = runner._resolve_turn_agent_config("", model, runtime, tier=tier)  # /fast request options
         agent = AIAgent(
             model=route["model"], **route["runtime"], quiet_mode=True, verbose_logging=False,
@@ -88,7 +91,8 @@ def cold_review_parent(runner, source, session_key, session_id):
             session_id=session_id, platform=platform_key, gateway_session_key=session_key,
             persistence=getattr(runner, "persistence", None),
             # The session's backup providers, as its next turn would carry them: the reviewer inherits the chain.
-            fallback_model=None if api_runtime_locked() else runner._refresh_fallback_model(),
+            fallback_model=None if api_runtime_locked() else fallback_chain_with_default_route(
+                default_route, runner._refresh_fallback_model()),
             # The reviewer reads the transcript excerpt; this agent never runs a turn of its own.
             skip_memory=True)
         agent._end_session_on_close = False

@@ -53,6 +53,9 @@ class GatewayBackgroundMixin:
         try:
             user_config = _load_gateway_config()
             model, runtime_kwargs = self._resolve_session_agent_runtime(source=source, user_config=user_config)
+            from agent.primary_auth_fallback import take_pending_default_route
+            from hermes_cli.fallback_config import fallback_chain_with_default_route
+            default_route = take_pending_default_route()  # a channel route falls back to the default route
             if not runtime_kwargs.get("api_key"):
                 await adapter.send(source.chat_id, t("gateway.background.no_credentials"), metadata=_thread_metadata)
                 return
@@ -109,7 +112,7 @@ class GatewayBackgroundMixin:
                     persistence=getattr(self, "persistence", None),
                     # Reload from disk — do not reuse the startup snapshot.
                     # See #60955.
-                    fallback_model=self._refresh_fallback_model(),
+                    fallback_model=fallback_chain_with_default_route(default_route, self._refresh_fallback_model()),
                 )
                 # Built outside the turn wiring, so it takes its chat's Daybreak verdicts here.
                 agent.daybreak_surface = self._daybreak_surface(source) is True

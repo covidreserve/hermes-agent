@@ -247,3 +247,37 @@ def scoped_fallback_chain(
         logger.warning("%s fallback_providers has no usable routes; using the %s default",
                        owner, "pinned" if pinned else "inherited")
     return normalized or default
+
+
+def route_fallback_entry(model: Any, runtime: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A resolved route as a fallback-chain entry: its provider identity (a named custom provider keeps
+    its own id, :func:`effective_runtime_provider`) and model, plus the endpoint of a bare ``custom``
+    route, which nothing else names. No credentials: the fallback binder resolves them from the
+    provider's own pool, as for a configured entry. None when the route names no provider or model."""
+    provider = effective_runtime_provider(None, runtime)
+    model = str(model or "").strip()
+    if not provider or not model:
+        return None
+    entry = {"provider": provider, "model": model}
+    base_url = _normalized_base_url((runtime or {}).get("base_url"))
+    if provider.lower() == "custom" and base_url:
+        entry["base_url"] = base_url
+    return entry
+
+
+def same_route_entry(entry: dict[str, Any] | None, other: dict[str, Any] | None) -> bool:
+    """Whether two fallback-chain entries name the same provider, model and endpoint."""
+    return bool(entry and other) and _entry_identity(entry) == _entry_identity(other)
+
+
+def fallback_chain_with_default_route(
+    default_route: dict[str, Any] | None, chain: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]] | None:
+    """The fallback chain of a turn whose route a channel's own provider (``channel_overrides``) selected
+    in place of the default route: the default route first (the route resolution runs when that
+    provider does not resolve at all), then ``chain`` (``fallback_providers``) without repeating it.
+    So a channel route that runs out mid-turn moves to the default route whether or not
+    ``fallback_providers`` is set. ``default_route`` None returns ``chain`` unchanged."""
+    if not default_route:
+        return chain
+    return [dict(default_route)] + [dict(e) for e in chain or [] if not same_route_entry(e, default_route)]

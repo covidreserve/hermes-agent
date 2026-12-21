@@ -114,6 +114,24 @@ def take_pending_fallback() -> tuple:
     return pending
 
 
+# The default route a channel's own provider displaced in this turn's resolution, as a fallback-chain
+# entry (``hermes_cli.fallback_config.route_fallback_entry``): the turn's first mid-turn fallback rung.
+# Turn-local for the same reason as ``_PENDING_FALLBACK``.
+_PENDING_DEFAULT_ROUTE: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
+    "pending_default_route", default=None)
+
+
+def set_pending_default_route(entry: Optional[dict] = None) -> None:
+    _PENDING_DEFAULT_ROUTE.set(dict(entry) if isinstance(entry, dict) and entry else None)
+
+
+def take_pending_default_route() -> Optional[dict]:
+    """This turn's displaced default route, cleared so a later resolution in the same context starts clean."""
+    entry = _PENDING_DEFAULT_ROUTE.get()
+    _PENDING_DEFAULT_ROUTE.set(None)
+    return entry
+
+
 def fallback_for_route(pending: tuple, resolved: tuple, model: Any, runtime_kwargs: Any) -> tuple:
     """``pending`` while the turn still runs the ``resolved`` (model, route snapshot); a later step that moved
     the turn off it leaves no fallback to announce."""
