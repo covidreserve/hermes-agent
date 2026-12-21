@@ -1154,6 +1154,17 @@ class GatewayBusySessionMixin:
         except Exception as e:
             logger.debug("Failed to send busy-ack: %s", e)
 
+    async def _screen_busy_event(self, event: MessageEvent) -> bool:
+        """Run ``pre_gateway_dispatch`` on input for a running turn. False drops it: a plugin skipped it,
+        or a /stop or /new sent after it arrived while the hook ran."""
+        route = self._session_key_for_source(event.source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        stop_epoch = self._route_stop_epoch(route)
+        # In place: the adapter queues or starts the event it passed in, not a rewritten copy.
+        if await self._hm_pre_gateway_dispatch_hook(event, event.source, rewrite_in_place=True) is None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return False
+        event._screened_while_busy = True
+        return self._route_stop_epoch(route) == stop_epoch
+
     async def _handle_active_session_busy_message(self, event: MessageEvent, session_key: str) -> bool:
         # Gateway wakes have no external user identity. Admit them before auth/drain/approval
         # handling, without merging their text into an already queued human message.
@@ -1176,10 +1187,8 @@ class GatewayBusySessionMixin:
                 event.source.platform.value if event.source.platform else "unknown", session_key,
             )
             return True  # handled (silently dropped); do not fall through
-        if not event.internal:
-            event._screened_while_busy = True
-            if await self._hm_pre_gateway_dispatch_hook(event, event.source) is None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                return True
+        if not event.internal and not event._screened_while_busy and not await self._screen_busy_event(event):
+            return True
         # A steered or queued follow-up never reaches _hm_admit_event, so the budget is charged here.
         if not (self._admit_bot_message_for_source(event.source) and self._admit_bot_chain(event)):
             return True

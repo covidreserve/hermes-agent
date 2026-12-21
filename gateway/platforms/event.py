@@ -192,8 +192,8 @@ class MessageEvent:
     # (``base_delivery_ledger.reply_is_private``); None asks the adapter. An init field, so a copy
     # (``dataclasses.replace``) keeps it.
     _reply_private: Optional[bool] = field(default=None, kw_only=True, repr=False, compare=False)
-    # ``pre_gateway_dispatch`` ran when this message reached a running turn, so ``_hm_admit_event`` must
-    # not run it again if the queued event becomes a turn of its own.
+    # ``pre_gateway_dispatch`` already passed this message when it reached a running turn: it is not run
+    # again when the queued event becomes a turn of its own.
     _screened_while_busy: bool = field(default=False, init=False, repr=False, compare=False)
     # Restart recovery skips this turn (``GatewayBusySessionMixin._rotate_durable_active_turn``).
     _no_restart_resume: bool = field(default=False, init=False, repr=False, compare=False)

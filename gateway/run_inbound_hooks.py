@@ -125,7 +125,7 @@ class GatewayInboundHooksMixin:
         return False, None
 
     async def _hm_pre_gateway_dispatch_hook(
-        self, event: MessageEvent, source: SessionSource
+        self, event: MessageEvent, source: SessionSource, *, rewrite_in_place: bool = False
     ) -> Optional[MessageEvent]:
         """Run the ``pre_gateway_dispatch`` plugin hook; None = drop, else the (maybe rewritten) event.
         Results: ``{"action": "skip"}`` → drop; ``{"action": "rewrite", "text"}`` → replace ``event.text``;
@@ -167,10 +167,9 @@ class GatewayInboundHooksMixin:
                 _new_text = _result.get("text")
                 if isinstance(_new_text, str):
                     from gateway.session_ingress_context import carry_callback
-                    if getattr(event, '_busy_observed', False) or event._screened_while_busy:
+                    if rewrite_in_place or getattr(event, '_busy_observed', False):
                         # Its observer closes the hooks using this exact event. Replacing it loses
                         # the process-local admission handle assigned after this hook returns.
-                        # The adapter's busy guard likewise queues or starts the event it passed on.
                         _carry_replied_voice_answer(event, event, _new_text)
                         event.text = _new_text
                     else:
