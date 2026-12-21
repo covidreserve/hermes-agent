@@ -1704,7 +1704,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 raise
             logger.warning(
                 "[Slack] Skipping workspace %s: Slack rejected its bot token (%s); reinstall the app there",
-                bot_token.saved_team_id or "from SLACK_BOT_TOKEN", revoked_error)
+                bot_token.origin, revoked_error)
             return False
         team_id = auth_response.get("team_id", "")
         bot_user_id = auth_response.get("user_id", "")
@@ -6676,10 +6676,7 @@ def _trim_slack_dm_cache() -> None:
 
 
 # "Wrong workspace token for this channel" errors: worth retrying with the next token.
-_WRONG_WORKSPACE_TOKEN_ERRORS = frozenset(
-    {
-        "invalid_auth", "not_authed", "token_revoked", "account_inactive", "not_in_channel",
-        "channel_not_found"})
+_WRONG_WORKSPACE_TOKEN_ERRORS = REVOKED_TOKEN_ERRORS | {"not_authed", "not_in_channel", "channel_not_found"}
 
 
 def _standalone_proxy_kwargs() -> tuple[dict[str, Any], dict[str, Any]]:

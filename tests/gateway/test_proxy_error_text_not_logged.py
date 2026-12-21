@@ -225,9 +225,9 @@ def test_slack_connect_error(monkeypatch, caplog, proxy, password):
     monkeypatch.setattr(slack_adapter, "SLACK_AVAILABLE", True)
     adapter = slack_adapter.SlackAdapter(PlatformConfig(enabled=True, token="xoxb-fake"))
     exc = _aiohttp_error(proxy)
+    client = MagicMock(auth_test=AsyncMock(side_effect=exc))  # auth.test: connect's first Slack call
     with caplog.at_level(logging.DEBUG), \
-            patch.object(slack_adapter, "AsyncApp", side_effect=exc, create=True), \
-            patch.object(slack_adapter, "AsyncWebClient", MagicMock(), create=True), \
+            patch.object(slack_adapter, "AsyncWebClient", return_value=client, create=True), \
             patch.object(adapter, "_acquire_platform_lock", return_value=True):
         assert asyncio.run(adapter.connect()) is False
     _assert_safe(_logs(caplog), password, exc)

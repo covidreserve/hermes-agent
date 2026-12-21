@@ -27,6 +27,8 @@ def _web_client(token, **_kwargs):
     client.token = token
     if token.startswith("xoxb-revoked"):
         client.auth_test = AsyncMock(side_effect=_SlackApiError("token_revoked"))
+    elif token == "xoxb-ratelimited":
+        client.auth_test = AsyncMock(side_effect=_SlackApiError("ratelimited"))
     else:
         client.auth_test = AsyncMock(return_value={
             "team_id": "T_LIVE", "user_id": "U_LIVE", "user": "bot", "team": "Live"})
@@ -73,4 +75,14 @@ async def test_every_token_revoked_fails_connect():
 
     assert connected is False
     assert workspaces == set()
+    handler_cls.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_transient_auth_error_still_fails_connect():
+    """Only a dead token is skipped: a retryable error must not silently drop a workspace."""
+    connected, _, _, handler_cls = await _connect(
+        "xoxb-ratelimited", {"T_LIVE": {"token": "xoxb-live", "team_name": "Live"}})
+
+    assert connected is False
     handler_cls.assert_not_called()
