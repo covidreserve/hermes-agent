@@ -298,6 +298,29 @@ def test_bedrock_claude_opus_5_prices_like_direct_anthropic(bare, scope):
         assert getattr(scoped, attr) == getattr(direct, attr), attr
 
 
+@pytest.mark.parametrize(("model", "predecessor_rates"), [
+    ("claude-opus-5-6", "claude-opus-5-5"),
+    ("claude-sonnet-5-6", "claude-sonnet-5"),
+])
+def test_claude_5_6_prices_like_its_5_5_predecessor(model, predecessor_rates):
+    """Opus/Sonnet 5.6 keep the 5.5 per-token prices; the ids must not fall through to ``unknown``
+    or to the older Opus 5 row."""
+    entry = get_pricing_entry(model, provider="anthropic")
+    reference = get_pricing_entry(predecessor_rates, provider="anthropic")
+    assert entry is not None and reference is not None
+    for field in ("input", "output", "cache_read", "cache_write"):
+        attr = f"{field}_cost_per_million"
+        assert getattr(entry, attr) == getattr(reference, attr), attr
+
+
+def test_static_anthropic_catalog_claude_models_price_from_snapshot():
+    """Every current Claude 5.x id in the offline Anthropic picker prices from the snapshot."""
+    from hermes_cli.models_catalog_static import _PROVIDER_MODELS
+
+    for model in (m for m in _PROVIDER_MODELS["anthropic"] if m.startswith(("claude-opus-5", "claude-sonnet-5"))):
+        assert get_pricing_entry(model, provider="anthropic") is not None, model
+
+
 def test_static_bedrock_catalog_claude_models_price_from_snapshot():
     """Every Claude id Hermes offers in the offline Bedrock picker must price
     from the official snapshot; a missing row records $0 / ``unknown``."""
