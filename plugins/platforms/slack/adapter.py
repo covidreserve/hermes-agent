@@ -1703,7 +1703,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             if revoked_error is None:
                 raise
             logger.warning(
-                "[Slack] Skipping workspace %s: Slack rejected its bot token (%s); reinstall the app there",
+                "[Slack] Skipping workspace %s: Slack rejected its bot token (%s); replace or remove it",
                 bot_token.origin, revoked_error)
             return False
         team_id = auth_response.get("team_id", "")
@@ -1762,8 +1762,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             # Reset so a reconnect with dropped/rotated tokens carries no stale identities.
             self._bot_user_id = self._bot_display_name = None
             self._team_clients, self._team_bot_user_ids, self._team_bot_names = {}, {}, {}
-            live_tokens = [bot_token.value for bot_token in bot_tokens
-                           if await self._authenticate_workspace(bot_token, proxy_url)]
+            live_tokens = []
+            for bot_token in bot_tokens:
+                if await self._authenticate_workspace(bot_token, proxy_url):
+                    live_tokens.append(bot_token.value)
             if not live_tokens:
                 raise RuntimeError("Slack rejected every bot token as revoked or invalid")
             self._app = AsyncApp(name="hermes-slack",

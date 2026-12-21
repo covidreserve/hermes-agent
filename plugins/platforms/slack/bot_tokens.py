@@ -23,9 +23,8 @@ class SlackBotToken:
 def load_slack_bot_tokens(raw_token: str, *, quiet: bool) -> list[SlackBotToken]:
     """Comma-separated ``raw_token`` plus saved ``slack_tokens.json`` OAuth tokens (deduped, file
     order). ``quiet`` (standalone): no permission warning / per-token INFO; failures swallowed."""
-    env_values = [t.strip() for t in raw_token.split(",") if t.strip()]
-    tokens = [SlackBotToken(value, origin=f"SLACK_BOT_TOKEN entry {position}")
-              for position, value in enumerate(env_values, start=1)]
+    tokens = [SlackBotToken(value.strip(), origin=f"SLACK_BOT_TOKEN entry {position}")
+              for position, value in enumerate(raw_token.split(","), start=1) if value.strip()]
     try:
         from hermes_constants import get_hermes_home
         tokens_file = get_hermes_home() / "slack_tokens.json"
