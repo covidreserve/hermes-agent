@@ -620,6 +620,59 @@ def test_active_pr_guard_lifts_when_unblocked_with_pr_link_in_same_second(
         assert kbd.check_respawn_guard(conn, tid) is None
 
 
+_YIELD_COMMENT = (
+    "Plankton review https://github.com/example/repo/pull/39#pullrequestreview-1 is posted. "
+    "The self-review fix handler yielded because this card's worker owns the branch: "
+    "fix the findings in this card's tree."
+)
+
+
+@pytest.mark.parametrize("outcome", ["timed_out", "crashed"])
+def test_active_pr_guard_spawns_the_retry_when_the_owner_run_dies_after_the_pr_comment(
+    kanban_home: Path, monkeypatch: pytest.MonkeyPatch, outcome: str,
+) -> None:
+    """A review handler hands its findings to the card's live worker in a PR-linked comment,
+    then that run dies. The dispatcher's retry is the PR's own owner resuming in the card's
+    workspace, not a duplicate PR; holding it leaves the findings with no owner."""
+    import hermes_cli.config as cfgmod
+    import hermes_cli.profiles as profmod
+
+    monkeypatch.setattr(profmod, "profile_exists", lambda name: True)
+    monkeypatch.setattr(cfgmod, "load_config", lambda *a, **k: {})
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="tactic tracker", assignee="dev")
+        assert kb.claim_task(conn, tid) is not None
+        kb.add_comment(conn, tid, author="self-review-fix-handler", body=_YIELD_COMMENT)
+        kbd._record_task_failure(
+            conn, tid, "Iteration budget exhausted (100/100)",
+            outcome=outcome, release_claim=True, end_run=True,
+        )
+        assert kb.get_task(conn, tid).status == "ready"
+
+        res = kbd.dispatch_once(conn, dry_run=True)
+        assert tid in [s[0] for s in res.spawned]
+        assert tid not in dict(res.respawn_guarded)
+
+
+def test_active_pr_guard_holds_a_pr_linked_after_the_owner_run_died(
+    kanban_home: Path,
+) -> None:
+    """A PR linked on a card whose last run had already died was not that run's work:
+    the duplicate-PR hold still applies."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="tactic tracker", assignee="dev")
+        assert kb.claim_task(conn, tid) is not None
+        kbd._record_task_failure(
+            conn, tid, "Iteration budget exhausted (100/100)",
+            outcome="timed_out", release_claim=True, end_run=True,
+        )
+        with kb.write_txn(conn):
+            conn.execute("UPDATE task_runs SET ended_at = ended_at - 60 WHERE task_id = ?", (tid,))
+        kb.add_comment(conn, tid, author="dev", body=_YIELD_COMMENT)
+
+        assert kbd.check_respawn_guard(conn, tid) == "active_pr"
+
+
 def test_dispatch_json_exposes_suppression_reasons(
     kanban_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

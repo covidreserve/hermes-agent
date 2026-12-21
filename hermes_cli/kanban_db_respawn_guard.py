@@ -65,7 +65,8 @@ def check_respawn_guard(
     a re-queue event arrived after it — a deliberate re-run) and ``"active_pr"``
     (PR URL in a recent comment; re-spawning risks a duplicate PR — unless a
     handoff event followed the comment: the named profile must work on that
-    PR). The review lane skips the last two: they are the *inputs* to a review
+    PR, or the card's latest run crashed/timed out after it: the retry is that
+    PR's owner resuming). The review lane skips the last two: they are the *inputs* to a review
     handoff. Stale / dead claim locks are NOT a guard reason — the reclaim
     passes own those.
     """
@@ -146,16 +147,21 @@ def check_respawn_guard(
     #    Exception: a handoff AFTER the newest PR comment (operator reassign,
     #    reviewer changes_requested, review reopen, unblock) names the profile that must
     #    now work on THAT PR — a closer or the implementer finishing it, not a
-    #    duplicate implementation (#111910). A crash/reclaim is not a handoff,
-    #    so the worker that opened the PR is still not re-spawned against it.
+    #    duplicate implementation (#111910). A crash/reclaim is not a handoff, but
+    #    the dispatcher's own retry of a run that died (crash, iteration budget)
+    #    after the newest PR comment is that PR's owner resuming in the card's
+    #    path-stable workspace with the thread in context: holding it orphans the
+    #    PR work, including review findings handed to the card while it ran.
     pr_times = [t for t, c in _rows_since(conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
                                           cols=", body", unreadable=now)  # duplicate-PR risk: fail closed
                 if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(c["body"]) or "")]
     if pr_times:
+        pr_at = max(pr_times)
+        if _owner_run_died_after(latest_run, pr_at):
+            return None
         # Strictly after: a same-second tie stays guarded (fail closed), except an
         # unblock: no worker runs on a blocked card, so a PR link posted in the
         # unblock's second is the operator's go-ahead.
-        pr_at = max(pr_times)
         if any((t > pr_at or e["kind"] == "unblocked") and _is_handoff_event(e["kind"], e["payload"])
                for t, e in _rows_since(
                 conn, "task_events", task_id, pr_at,
@@ -173,6 +179,9 @@ _GUARD_TIME_COLS = {"task_runs": "ended_at", "task_events": "created_at", "task_
 # with closing the run: when such a run carries no text of its own, the stamp stands in for it.
 _STAMPING_OUTCOMES = frozenset({"spawn_failed", "timed_out", "gave_up"})
 
+# Run deaths the dispatcher retries on its own: the next run is the same owner resuming.
+_OWNER_DEATH_OUTCOMES = frozenset({"timed_out", "crashed"})
+
 
 def _blocker_evidence(stamp: Any, latest_run: Optional[sqlite3.Row]) -> Optional[str]:
     """Text that may still claim a quota/auth blocker, or None.
@@ -187,6 +196,16 @@ def _blocker_evidence(stamp: Any, latest_run: Optional[sqlite3.Row]) -> Optional
     if latest_run["error"] is not None:
         return _kb._lossy_text(latest_run["error"])
     return _kb._lossy_text(stamp) if latest_run["outcome"] in _STAMPING_OUTCOMES else None
+
+
+def _owner_run_died_after(latest_run: Optional[sqlite3.Row], pr_at: int) -> bool:
+    """True when the card's latest ended run crashed or timed out at/after the newest PR comment.
+
+    The same second counts: the run still held the card when that comment landed."""
+    if latest_run is None or latest_run["outcome"] not in _OWNER_DEATH_OUTCOMES:
+        return False
+    ended_at = _kb._to_epoch(latest_run["ended_at"])
+    return ended_at is not None and ended_at >= pr_at
 
 
 def _rows_since(conn: sqlite3.Connection, table: str, task_id: str, since: int, where: str = "", *,
