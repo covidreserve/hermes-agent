@@ -373,6 +373,14 @@ install give the user one with `sudo loginctl enable-linger <user>`.
   scope can be created, or set `KillMode=process` on that unit so its exit
   only kills the dispatcher itself.
 
+That scope holds only the client that submits the card. The turn itself, with every
+command, background process and `execute_code` kernel it starts, runs in a second one,
+`hermes-turn-<gateway-pid>-kanban-<task>-<suffix>`, limited to half of the
+host's RAM and at most 8 GiB (`TERMINAL_LOCAL_MEMORY_MAX_MB` lowers it). When the turn
+exceeds the limit the kernel kills its largest process: the command fails and the agent
+carries on, while the gateway and the other cards are untouched. A systemd that does not accept `OOMPolicy=` on scopes
+(before 253) stops the whole turn instead. Turn scopes end with the gateway that started them.
+
 Running `hermes kanban daemon` as a separate process is **deprecated**;
 use the gateway. If you truly cannot run the gateway (headless host
 policy forbids long-lived services, etc.) a `--force` escape hatch keeps

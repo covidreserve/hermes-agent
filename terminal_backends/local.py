@@ -1405,17 +1405,16 @@ def _foreground_scope_argv(args: list[str], run_env: dict) -> "tuple[list[str], 
     return scoped, f"{_FOREGROUND_SCOPE_PREFIX}-{suffix}.scope", bus_env
 
 
-def foreground_scope_pid(unit_name: str) -> int | None:
-    """The gateway PID encoded in a foreground scope's name, or ``None`` if it is not one."""
-    prefix = f"{_FOREGROUND_SCOPE_PREFIX}-"
-    if not unit_name.startswith(prefix) or not unit_name.endswith(".scope"):
+def _gateway_scope_pid(unit_name: str, prefix: str) -> int | None:
+    """The gateway PID encoded in the name of a *prefix* scope, or ``None`` if it is not one."""
+    if not unit_name.startswith(f"{prefix}-") or not unit_name.endswith(".scope"):
         return None
-    head = unit_name[len(prefix) : -len(".scope")].split("-", 1)[0]
+    head = unit_name[len(prefix) + 1 : -len(".scope")].split("-", 1)[0]
     return int(head) if head.isdigit() else None
 
 
-def sweep_dead_foreground_scopes() -> int:
-    """Stop every loaded foreground scope whose gateway PID is gone; returns how many.
+def sweep_dead_gateway_scopes() -> int:
+    """Stop every loaded foreground-command and agent-turn scope whose gateway PID is gone; returns how many.
 
     The ExecStopPost half of #70716. It enumerates the units instead of deriving the PID
     from the gateway's record: a record is not proof of a crash (a concurrent status read
@@ -1426,12 +1425,13 @@ def sweep_dead_foreground_scopes() -> int:
     stop is not proof the scope is gone.
     """
     swept = 0
-    for unit in systemd_scope.list_systemd_user_scope_units(f"{_FOREGROUND_SCOPE_PREFIX}-*.scope"):
-        pid = foreground_scope_pid(unit)
-        if pid is None or _pid_exists(pid):
-            continue
-        if systemd_scope._stop_systemd_unit(unit, no_block=True):
-            swept += 1
+    for prefix in (_FOREGROUND_SCOPE_PREFIX, systemd_scope.TURN_SCOPE_PREFIX):
+        for unit in systemd_scope.list_systemd_user_scope_units(f"{prefix}-*.scope"):
+            pid = _gateway_scope_pid(unit, prefix)
+            if pid is None or _pid_exists(pid):
+                continue
+            if systemd_scope._stop_systemd_unit(unit, no_block=True):
+                swept += 1
     return swept
 
 
@@ -1440,7 +1440,7 @@ def stop_foreground_scopes() -> None:
 
     The PID stays in the glob, so profiles sharing one user manager never stop each
     other's commands, and a glob that matches nothing is a no-op (``systemctl stop``
-    exits 0). A dead gateway's scopes are swept by ``sweep_dead_foreground_scopes``.
+    exits 0). A dead gateway's scopes are swept by ``sweep_dead_gateway_scopes``.
     The stop is enqueued, not awaited: a SIGTERM-ignoring escapee must not hold gateway
     shutdown for the stop job's timeout.
     """

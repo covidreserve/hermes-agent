@@ -136,6 +136,8 @@ class TestForegroundScopeSweep:
             f"hermes-fg-{live}-c0ffee02.scope",  # a live gateway: it keeps its command
             "hermes-fg-4242-c0ffee03.scope",  # the dead gateway's second command
             "hermes-fg-c0ffee04.scope",  # no PID in the name: never touched
+            "hermes-turn-4242-kanban-t_card-c0ffee05.scope",  # the dead gateway's card turn
+            f"hermes-turn-{live}-session-c0ffee06.scope",  # a live gateway's turn
             "hermes-pty-99.scope",  # another scope family entirely
         ]
         # Real `systemctl --user list-units --plain --no-legend` rows: the parser keeps column 1.
@@ -151,18 +153,20 @@ class TestForegroundScopeSweep:
         monkeypatch.setattr(shutil, "which", lambda name, *a, **k: f"/usr/bin/{name}")
         monkeypatch.setattr(subprocess, "run", fake_run)
 
-        assert cgroup_cleanup.reap_foreground_scopes() is True
+        assert cgroup_cleanup.reap_gateway_scopes() is True
         # --no-block: on the restart path a stop job for a SIGTERM-ignoring escapee must not
         # spend the unit's TimeoutStopSec.
         assert stops == [
             ["/usr/bin/systemctl", "--user", "--no-block", "stop", "hermes-fg-4242-c0ffee01.scope"],
             ["/usr/bin/systemctl", "--user", "--no-block", "stop", "hermes-fg-4242-c0ffee03.scope"],
+            ["/usr/bin/systemctl", "--user", "--no-block", "stop",
+             "hermes-turn-4242-kanban-t_card-c0ffee05.scope"],
         ]
 
     def test_main_sweeps_only_after_a_permitted_reap(self, monkeypatch):
         monkeypatch.setattr(cgroup_cleanup, "_parent_is_systemd", lambda: True)
         swept: list = []
-        monkeypatch.setattr(cgroup_cleanup, "reap_foreground_scopes", lambda *a, **kw: swept.append(a))
+        monkeypatch.setattr(cgroup_cleanup, "reap_gateway_scopes", lambda *a, **kw: swept.append(a))
 
         # Refusal path (a live gateway is in the cgroup): its scopes must survive.
         monkeypatch.setattr(cgroup_cleanup, "reap_cgroup", lambda *_a: None)

@@ -604,19 +604,28 @@ async def _settle_lost(authority, row, scope, recording):
         await tracked_write(authority, partial(lose_admission_worker, authority, row, scope))
 
 
-async def _spawn_registered_worker(authority, ref, row):
+def _worker_spawn(authority, policy):
+    """The worker's command and environment, in its own memory-capped scope under a systemd gateway: everything
+    the worker starts shares that scope, so its runaway command is never charged to the gateway."""
+    from gateway.systemd_scope import turn_scope_spawn
+    card = json.loads(getattr(policy, 'kanban_json', None) or 'null')
+    label = f"kanban-{card['task_id']}" if card else 'session'
+    return turn_scope_spawn([sys.executable, '-m', 'agent.managed_worker'], _worker_env(authority), label=label)
+
+
+async def _spawn_registered_worker(authority, ref, row, policy):
     """Spawn the turn's child and register it for Stops: ``(worker, process)``, or None when the spawn was cancelled (the
     interrupted result is already recorded). The generation stays marked spawning until registration."""
     spawning = _mark_spawning(authority, ref, row)
     generation = row.get('generation')
     try:
-        env = await asyncio.to_thread(_worker_env, authority)
+        spawn = await asyncio.to_thread(_worker_spawn, authority, policy)
         cwd = (await asyncio.to_thread(Path(__file__).resolve)).parents[1]
         from gateway.session_worker_spawn import acquire_process
         from gateway.session_managed_worker_log import worker_log_path
         log_path = worker_log_path(authority.profile_id)
-        process = await acquire_process(subprocess.Popen, [sys.executable, '-m', 'agent.managed_worker'],
-            cwd=cwd, stdin=subprocess.PIPE, env=env, stdout=subprocess.PIPE,
+        process = await acquire_process(subprocess.Popen, spawn.argv,
+            cwd=cwd, stdin=subprocess.PIPE, env=spawn.env, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL if log_path is None else subprocess.PIPE, **WORKER_POPEN)
     except asyncio.CancelledError:
         # acquire_process owns late-child cleanup; no bootstrap or reservation was sent.
@@ -710,7 +719,7 @@ async def execute_managed(authority, ref, row, policy):
         return refusal
     if _stopped_before_spawn(authority, ref, row):
         return ''
-    spawned = await _spawn_registered_worker(authority, ref, row)
+    spawned = await _spawn_registered_worker(authority, ref, row, policy)
     if spawned is None:
         return ''
     worker, process = spawned
