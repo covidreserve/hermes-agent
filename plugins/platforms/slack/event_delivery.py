@@ -6,6 +6,7 @@ import json
 from enum import Enum
 from typing import Any, Optional
 
+from gateway.parked_route_refusal import UnacknowledgedDeliveryRefused
 from gateway.platforms._shared import bearer_token, secrets_match
 
 
@@ -43,7 +44,10 @@ class SlackHttpEventsMixin:
     """The two methods the API server's platform event route calls."""
 
     _app: Any  # the adapter's Bolt app
-    _http_events_key: Optional[str] = None  # set by connect() under ``event_delivery: http`` only
+    _running: bool
+    # Set by connect() under ``event_delivery: http`` only. It outlives a disconnect, so that a sender
+    # with the right key is told 503 (send it again), not 401.
+    _http_events_key: Optional[str] = None
 
     def verify_http_event_request(self, auth_header: str) -> tuple[bool, str]:
         if not self._http_events_key:
@@ -57,6 +61,8 @@ class SlackHttpEventsMixin:
         has about three seconds to answer Slack. The result is the acknowledgement's body (a modal's
         validation errors, for example), empty for most payloads. An unacknowledged payload raises, so
         the caller gets an error and Slack sends it again."""
+        if not self._running:  # draining or disconnected: Bolt would acknowledge an event nobody handles
+            raise UnacknowledgedDeliveryRefused("Slack is not connected here right now")
         from slack_bolt.request.async_request import AsyncBoltRequest
         # Bolt's "socket_mode" means an already parsed and authenticated body, not a transport.
         response = await self._app.async_dispatch(AsyncBoltRequest(mode="socket_mode", body=payload))

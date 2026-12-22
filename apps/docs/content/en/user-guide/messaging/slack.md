@@ -1049,10 +1049,15 @@ platforms:
 ```bash
 # ~/.hermes/.env
 SLACK_BOT_TOKEN=xoxb-your-bot-token
-SLACK_HTTP_EVENTS_KEY=a-long-random-value   # replaces SLACK_APP_TOKEN
+SLACK_HTTP_EVENTS_KEY=your-events-key   # replaces SLACK_APP_TOKEN; create one with: openssl rand -hex 32
 ```
 
-The [API server](../features/api-server.md) must be enabled, because it receives the events:
+In the Slack app, turn **Socket Mode off** and enter your service's addresses as Request URLs (Event
+Subscriptions, Interactivity and slash commands). While Socket Mode is on, Slack sends nothing over HTTP.
+
+The [API server](../features/api-server.md) must be enabled, because it receives the events. For a
+secondary profile of a [multi-profile gateway](../multi-profile-gateways.md), put `/p/<profile>` in front
+of the path.
 
 ```
 POST /api/platforms/slack/events
@@ -1065,8 +1070,9 @@ Content-Type: application/json
 - Your service must [verify Slack's signature](https://docs.slack.dev/authentication/verifying-requests-from-slack)
   before it passes a payload on. Hermes only checks the key, and whoever holds the key can speak as any Slack
   user, so do not point Slack at this route directly.
-- `200` means Hermes accepted the event; the agent's answer follows through the Slack API. Return the
-  response body to Slack for interactive payloads and slash commands (it can carry a modal's validation errors).
+- `200` means Hermes accepted the event; the agent's answer follows through the Slack API. An empty JSON
+  object means: answer Slack with an empty `200`. Pass any other body on to Slack, because it can carry a
+  modal's validation errors.
 - `503` means Slack is not connected here (starting, stopping, or no valid bot token) and `401` that the key is
   wrong. Pass any error on as an error, so that Slack sends the event again. Repeated messages are ignored.
 

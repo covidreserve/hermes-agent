@@ -127,7 +127,7 @@ from agent.redact import redact_sensitive_text
 from agent.interrupt_compat import request_hard_interrupt
 from gateway.readiness import collect_runtime_readiness
 
-from gateway.parked_route_refusal import ParkedRouteRefused
+from gateway.parked_route_refusal import UnacknowledgedDeliveryRefused
 from gateway.platforms._shared import coerce_port as _coerce_port, get_scoped_secret as _get_scoped_secret
 from gateway.platforms._shared import bearer_token, secrets_match
 from gateway.platforms.tcp_site import start_tcp_site
@@ -1429,7 +1429,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         if not platform_name:
             return _error_response("Invalid platform name", 400, code="invalid_platform")
         adapter = self._get_platform_callback_adapter(request, platform_name)
-        if adapter is None or getattr(adapter, "is_connected", True) is False:  # False: draining or reconnecting
+        if adapter is None:
             return _error_response("Platform adapter is not connected", 503, code="platform_unavailable")
         verifier = getattr(adapter, "verify_http_event_request", None)
         dispatcher = getattr(adapter, "dispatch_http_event", None)
@@ -1454,7 +1454,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return _error_response("Platform event must be a JSON object", 400, code="invalid_request")
         try:
             result = await dispatcher(payload)
-        except ParkedRouteRefused as exc:  # nothing admitted, nothing acknowledged: the platform retries it
+        except UnacknowledgedDeliveryRefused as exc:  # nothing admitted, nothing acknowledged: the platform retries it
             return _error_response(str(exc), exc.status, err_type="server_error", code=exc.code, headers=exc.headers)
         except Exception:
             logger.exception("Platform HTTP event dispatch failed for %s", platform_name)

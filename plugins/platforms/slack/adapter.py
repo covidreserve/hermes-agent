@@ -1869,7 +1869,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackHttpEventsMixin, SlackVaultCo
             await self._stop_native_task_card_stream(key, stream)
         await self._stop_socket_mode_handler()
         await self._close_workspace_clients()
-        self._app = self._app_token = self._http_events_key = self._proxy_url = self._bot_user_id = None
+        self._app = self._app_token = self._proxy_url = self._bot_user_id = None
         self._team_clients, self._team_bot_user_ids = {}, {}
         self._channel_team, self._dm_conversation_cache = {}, {}
         self._release_platform_lock()

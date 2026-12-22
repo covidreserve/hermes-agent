@@ -28,7 +28,12 @@ from persistence.core.errors import AuthorityRefusal
 logger = logging.getLogger(__name__)
 
 
-class ParkedRouteRefused(Exception):
+class UnacknowledgedDeliveryRefused(Exception):
+    """Nothing of an HTTP-delivered event was admitted: answer ``status``, and the sender redelivers it."""
+    code, status, headers = 'platform_unavailable', 503, {'Retry-After': '30'}
+
+
+class ParkedRouteRefused(UnacknowledgedDeliveryRefused):
     """An unacknowledged delivery routed to a parked profile: nothing was admitted, answer ``status``."""
     code, status, headers = 'profile_parked', 503, {'Retry-After': '30'}
 

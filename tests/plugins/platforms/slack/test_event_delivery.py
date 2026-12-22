@@ -184,6 +184,32 @@ async def test_http_answers_503_when_slack_is_not_connected(stop, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_drain_that_starts_while_the_event_arrives_refuses_it(monkeypatch):
+    async with _gateway("http", monkeypatch) as gateway:
+        body_requested = asyncio.Event()
+
+        async def body():
+            body_requested.set()
+            while gateway.adapter.is_connected:
+                await asyncio.sleep(0)
+            yield b'{"type": "event_callback"}'
+
+        async def drain():
+            await body_requested.wait()
+            await gateway.adapter.stop_inbound()
+
+        from aiohttp import ClientSession
+        draining = asyncio.create_task(drain())
+        async with ClientSession() as session, session.post(
+                gateway.server.make_url(EVENTS_PATH), data=body(),
+                headers={"Authorization": f"Bearer {gateway.slack.events_key}"}) as response:
+            status = response.status
+        await draining
+
+    assert status == 503
+
+
+@pytest.mark.asyncio
 async def test_http_connects_without_an_app_token_or_a_socket(monkeypatch):
     with patch("gateway.status.acquire_scoped_lock", return_value=(True, None)) as acquire_lock:
         async with _gateway("http", monkeypatch) as gateway:
@@ -210,9 +236,12 @@ async def test_an_incomplete_setup_is_a_permanent_error(extra, error_code):
 @pytest.mark.parametrize("extra, secret", [
     ({}, "SLACK_APP_TOKEN"), ({"event_delivery": "http"}, "SLACK_HTTP_EVENTS_KEY"),
     ({"event_delivery": "webhook"}, "SLACK_APP_TOKEN")])
-def test_the_dashboard_asks_for_the_secret_of_the_configured_delivery(extra, secret):
+@pytest.mark.parametrize("under_gateway", [False, True])
+def test_the_dashboard_asks_for_the_secret_of_the_configured_delivery(extra, secret, under_gateway):
     from hermes_cli.web_routers.messaging import _platform_enablement, _require_platform
     config = {"platforms": {"slack": {"enabled": True, "extra": extra}}}
+    if under_gateway:
+        config = {"gateway": config}
     (get_hermes_home() / "config.yaml").write_text(json.dumps(config))  # JSON is YAML
 
     card = _require_platform("slack")

@@ -43,7 +43,7 @@ class SlackSocketLifecycleMixin:
 
     async def stop_inbound(self) -> None:
         """Gateway drain: close Socket Mode while the message handler is still installed (#143122).
-        Under ``event_delivery: http`` ``_running=False`` alone does it: the event route answers 503.
+        Under ``event_delivery: http`` ``_running=False`` alone does it: ``dispatch_http_event`` refuses, so the route answers 503.
 
         Bolt acks an envelope before the listener runs, so one received after the handler
         withdrawal is dropped and never redelivered. ``_running=False`` first keeps the watchdog and

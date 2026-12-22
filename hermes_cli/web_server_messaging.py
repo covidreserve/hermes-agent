@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Optional
 from hermes_cli.config_provider_env import core_declared_env_names
 from hermes_cli.config import (
-    OPTIONAL_ENV_VARS, _manifest_env_info, _platform_plugin_manifests, load_config, write_platform_config_field)
+    OPTIONAL_ENV_VARS, _manifest_env_info, _platform_plugin_manifests, write_platform_config_field)
 from hermes_cli.setup_hidden_env import is_setup_hidden_env as _is_setup_hidden_env
 from hermes_cli.version_info import hermes_user_agent
 
@@ -188,9 +188,10 @@ def _registration_required_env(plugin_entry: Any) -> tuple[str, ...]:
     """The credentials the bound profile needs, read from its own config when they depend on it."""
     if plugin_entry.required_env_fn is None:
         return tuple(plugin_entry.required_env or ())
-    from gateway.config import PlatformConfig
-    platform_block = (load_config().get("platforms") or {}).get(plugin_entry.name) or {}
-    return tuple(plugin_entry.required_env_for(PlatformConfig.from_dict(platform_block).extra))
+    from gateway.config_loader import platform_blocks
+    from hermes_constants import get_hermes_home
+    block = platform_blocks(get_hermes_home()).get(plugin_entry.name, {})
+    return tuple(plugin_entry.required_env_for({**block, **(block.get("extra") or {})}))
 
 
 def _build_catalog_entry(platform_id: str, plugin_entry: Any | None = None,
