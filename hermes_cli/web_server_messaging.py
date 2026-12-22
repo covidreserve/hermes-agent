@@ -191,7 +191,8 @@ def _registration_required_env(plugin_entry: Any) -> tuple[str, ...]:
     from gateway.config_loader import platform_blocks
     from hermes_constants import get_hermes_home
     block = platform_blocks(get_hermes_home()).get(plugin_entry.name, {})
-    return tuple(plugin_entry.required_env_for({**block, **(block.get("extra") or {})}))
+    extra = block.get("extra")
+    return tuple(plugin_entry.required_env_for({**block, **(extra if isinstance(extra, dict) else {})}))
 
 
 def _build_catalog_entry(platform_id: str, plugin_entry: Any | None = None,

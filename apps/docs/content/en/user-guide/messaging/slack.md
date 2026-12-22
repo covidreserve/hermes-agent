@@ -1053,7 +1053,9 @@ SLACK_HTTP_EVENTS_KEY=your-events-key   # replaces SLACK_APP_TOKEN; create one w
 ```
 
 In the Slack app, turn **Socket Mode off** and enter your service's addresses as Request URLs (Event
-Subscriptions, Interactivity and slash commands). While Socket Mode is on, Slack sends nothing over HTTP.
+Subscriptions, Interactivity and every slash command). While Socket Mode is on, Slack sends nothing over
+HTTP. The manifest from `hermes slack manifest` turns Socket Mode on and has no Request URLs, so make these
+changes again each time you paste it.
 
 The [API server](../features/api-server.md) must be enabled, because it receives the events. For a
 secondary profile of a [multi-profile gateway](../multi-profile-gateways.md), put `/p/<profile>` in front
@@ -1074,7 +1076,8 @@ Content-Type: application/json
   object means: answer Slack with an empty `200`. Pass any other body on to Slack, because it can carry a
   modal's validation errors.
 - `503` means Slack is not connected here (starting, stopping, or no valid bot token) and `401` that the key is
-  wrong. Pass any error on as an error, so that Slack sends the event again. Repeated messages are ignored.
+  wrong. Pass any error on as an error: Slack then sends an event again (up to three times), and tells the user
+  that a button click or slash command failed. Repeated messages are ignored.
 
 ---
 

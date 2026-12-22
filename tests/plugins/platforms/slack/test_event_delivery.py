@@ -116,17 +116,25 @@ async def test_every_payload_kind_reaches_its_handler(delivery, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_http_answers_while_the_turn_runs_and_a_repeated_message_gives_one_turn(monkeypatch):
+async def test_http_answers_while_the_turn_runs(monkeypatch):
     async with _gateway("http", monkeypatch) as gateway:
-        envelope = await gateway.slack_sends(gateway.slack.dm, USER, "hold this turn")
+        await gateway.slack_sends(gateway.slack.dm, USER, "hold this turn")
         await async_wait_until(lambda: gateway.turns.texts, what="the turn")
-        await gateway.slack_sends(gateway.slack.redeliver, envelope)
-        await gateway.slack_sends(gateway.slack.dm, "U0000222", "someone else")
-        await async_wait_until(lambda: len(gateway.turns.texts) == 2, what="the other person's turn")
 
         assert not gateway.turns.release.is_set()
-        assert gateway.slack.deliveries == [(200, {})] * 3
-        assert gateway.turns.texts == ["hold this turn", "someone else"]
+        assert gateway.slack.deliveries == [(200, {})]
+
+
+@pytest.mark.asyncio
+async def test_a_message_slack_sends_twice_gives_one_turn(monkeypatch):
+    async with _gateway("http", monkeypatch) as gateway:
+        envelope = await gateway.slack_sends(gateway.slack.dm, USER, "once")
+        await async_wait_until(lambda: gateway.turns.texts, what="the turn")
+        await gateway.slack_sends(gateway.slack.redeliver, envelope)
+        await gateway.slack_sends(gateway.slack.dm, USER, "after")
+        await async_wait_until(lambda: "after" in gateway.turns.texts, what="the next turn")
+
+    assert gateway.turns.texts == ["once", "after"]
 
 
 @pytest.mark.asyncio
