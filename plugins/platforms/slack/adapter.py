@@ -1,5 +1,5 @@
 # health: allow FILE_LINES -- platform-tables refactor: core's PLATFORM_HINTS/_PLATFORM_DEFAULTS rows for this platform moved onto its register() call (hint text lives in adapter_hint.py); the growth is only those kwargs
-"""Slack platform adapter: slack-bolt Socket Mode (messages, slash commands, threads)."""
+"""Slack platform adapter: slack-bolt (messages, slash commands, threads)."""
 
 import asyncio
 import contextlib
@@ -54,6 +54,8 @@ from gateway.platforms.helpers import (
 from plugins.platforms.slack.adapter_config_readers import (
     _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
 from plugins.platforms.slack.bot_tokens import REVOKED_TOKEN_ERRORS, SlackBotToken, load_slack_bot_tokens
+from plugins.platforms.slack.event_delivery import (
+    EventDelivery, SlackHttpEventsMixin, configured_event_delivery, required_env)
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt,
     SendResult, SUPPORTED_DOCUMENT_TYPES, SUPPORTED_VIDEO_TYPES, _TEXT_INJECT_EXTENSIONS,
@@ -981,9 +983,9 @@ def _is_transient_transport_error(e: BaseException) -> bool:
         and not is_permanent_tls_error)
 
 
-class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformAdapter):
-    """Slack bot adapter (Socket Mode).
-    Needs SLACK_BOT_TOKEN (xoxb-, API calls) and SLACK_APP_TOKEN (xapp-, Socket Mode). DMs +
+class SlackAdapter(SlackSocketLifecycleMixin, SlackHttpEventsMixin, SlackVaultCodeMixin, BasePlatformAdapter):
+    """Slack bot adapter. Needs SLACK_BOT_TOKEN (xoxb-, API calls) and the secret of its event delivery:
+    SLACK_APP_TOKEN (xapp-, Socket Mode) or SLACK_HTTP_EVENTS_KEY (``event_delivery: http``). DMs +
     mention-gated channels, threads, attachments, slash commands, status text."""
 
     MAX_MESSAGE_LENGTH = 39000  # Slack API allows 40,000 chars; leave margin
@@ -1725,15 +1727,21 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         return True
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
-        """Connect to Slack via Socket Mode."""
+        """Check the bot tokens, wire the Bolt handlers and let events in (``event_delivery``)."""
         if not SLACK_AVAILABLE:
             logger.error("[Slack] slack-bolt not installed. Run: pip install slack-bolt")
             self._set_fatal_error("missing_dependency", "slack-bolt not installed", retryable=False)
             return False
         raw_token = self.config.token
+        try:
+            delivery = configured_event_delivery(self.config.extra)
+        except ValueError as exc:
+            logger.error("[Slack] %s", exc)
+            self._set_fatal_error("invalid_event_delivery", str(exc), retryable=False)
+            return False
         # Scoped read: a secondary profile missing SLACK_APP_TOKEN must not inherit the default's app (#59739).
-        app_token = _get_scoped_secret("SLACK_APP_TOKEN")
-        for env_name, value in (("SLACK_BOT_TOKEN", raw_token), ("SLACK_APP_TOKEN", app_token)):
+        delivery_secret = _get_scoped_secret(delivery.credential_env)
+        for env_name, value in (("SLACK_BOT_TOKEN", raw_token), (delivery.credential_env, delivery_secret)):
             if not value:
                 self._fatal_missing_env(env_name)
                 return False
@@ -1743,7 +1751,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         bot_tokens = load_slack_bot_tokens(raw_token, quiet=False)
         lock_acquired = False
         try:
-            if not self._acquire_platform_lock("slack-app-token", app_token, "Slack app token"):
+            lock = (("slack-bot-token", raw_token, "Slack bot token") if delivery is EventDelivery.HTTP
+                    else ("slack-app-token", delivery_secret, "Slack app token"))
+            if not self._acquire_platform_lock(*lock):
                 return False
             lock_acquired = True
             self._running = False
@@ -1757,7 +1767,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             # in-process reconnect) leaves no zombie Socket Mode connection receiving and dispatching every
             # event twice — the same bug that affected DiscordAdapter (#18187).
             self._app = None
-            self._app_token = app_token
+            self._app_token = delivery_secret if delivery is EventDelivery.SOCKET_MODE else None
+            self._http_events_key = delivery_secret if delivery is EventDelivery.HTTP else None
             self._proxy_url = proxy_url
             # Reset so a reconnect with dropped/rotated tokens carries no stale identities.
             self._bot_user_id = self._bot_display_name = None
@@ -1773,20 +1784,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 before_authorize=_slack_per_request_proxy_middleware(proxy_url))
             _apply_slack_proxy(self._app.client, proxy_url)
             self._register_bolt_handlers()
-            # _running=True only once the handler is alive (watchdog needs the live
-            # task); on failure keep it False so ``finally`` releases the lock.
-            try:
-                self._start_socket_mode_handler()
+            if delivery is EventDelivery.HTTP:
                 self._running = True
-                self._ensure_socket_watchdog()
-            except Exception:
-                self._running = False
-                try:
-                    await self._stop_socket_mode_handler()
-                except Exception:  # pragma: no cover - defensive logging
-                    logger.debug("[Slack] Cleanup after failed start raised", exc_info=True)
-                raise
-            logger.info("[Slack] Socket Mode connected (%d workspace(s))", len(self._team_clients))
+                logger.info("[Slack] Ready for events over HTTP (%d workspace(s))", len(self._team_clients))
+            else:
+                await self._start_socket_mode()
+                logger.info("[Slack] Socket Mode connected (%d workspace(s))", len(self._team_clients))
             self._hint_allow_bots()
             return True
         except Exception as e:  # pragma: no cover - defensive logging
@@ -7060,6 +7063,7 @@ def register(ctx) -> None:
         ensure_deps_fn=check_slack_requirements,
         is_connected=_is_connected,
         required_env=["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"],
+        required_env_fn=required_env,
         install_hint="Run `hermes setup` to install Slack support.",
         setup_fn=interactive_setup,
         # YAML→env config bridge — owns the translation of config.yaml slack: keys (require_mention,

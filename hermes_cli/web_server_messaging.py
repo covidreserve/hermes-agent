@@ -184,6 +184,17 @@ def _plugin_card_fields(plugin_entry: Any) -> dict[str, Any]:
     return fields
 
 
+def _registration_required_env(plugin_entry: Any) -> tuple[str, ...]:
+    """The credentials the bound profile needs, read from its own config when they depend on it."""
+    if plugin_entry.required_env_fn is None:
+        return tuple(plugin_entry.required_env or ())
+    from gateway.config_loader import platform_blocks
+    from hermes_constants import get_hermes_home
+    block = platform_blocks(get_hermes_home()).get(plugin_entry.name, {})
+    extra = block.get("extra")
+    return tuple(plugin_entry.required_env_for({**block, **(extra if isinstance(extra, dict) else {})}))
+
+
 def _build_catalog_entry(platform_id: str, plugin_entry: Any | None = None,
                          env_table: dict[str, dict[str, Any]] = OPTIONAL_ENV_VARS) -> dict[str, Any]:
     """One card. ``env_info`` carries each field's declaration from ``env_table`` (labels, secrecy)."""
@@ -192,7 +203,7 @@ def _build_catalog_entry(platform_id: str, plugin_entry: Any | None = None,
     if "required_env" in override:
         required_env = tuple(override["required_env"])
     else:
-        required_env = tuple(plugin_entry.required_env or ()) if plugin_entry is not None else ()
+        required_env = _registration_required_env(plugin_entry) if plugin_entry is not None else ()
     plugin_label = plugin_entry.label if plugin_entry is not None else None
     plugin_hint = (plugin_entry.install_hint or "") if plugin_entry is not None else None
     env_vars = _merge_platform_env_vars(platform_id, override, plugin_entry, env_table)

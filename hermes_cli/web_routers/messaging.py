@@ -1211,7 +1211,7 @@ def _missing_credentials(profile: Optional[str], platform_id: str) -> list[str]:
             return []
         entry = platform_registry.get(platform_id)
         env = load_env()
-        names = list(entry.required_env) if entry is not None else []
+        names = entry.required_env_for(config.platforms[platform].extra) if entry is not None else []
         return [n for n in names if not str(env.get(n) or "").strip()] or ["credentials"]
 
 
