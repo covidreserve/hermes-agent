@@ -26,7 +26,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional
 
-from aiohttp import WSMsgType, web
+from aiohttp import ClientSession, WSMsgType, web
 
 from tests.fakes.platforms._standin import StandinServer, Visible
 
@@ -554,6 +554,27 @@ class SlackStandin(StandinServer):
                     if isinstance(el, dict) and el.get("type") == "button":
                         out.append({**el, "block_id": block.get("block_id"), "message_id": ts})
         return out
+
+
+class SlackHttpEventsStandin(SlackStandin):
+    """The same Slack, delivering by POST to the gateway's event route (``event_delivery: http``) instead
+    of over a Socket Mode connection. ``deliveries`` holds each answer as ``(status, body)``."""
+
+    def __init__(self, events_key: str = "events-key-standin") -> None:
+        super().__init__()
+        self.events_key = events_key
+        self.events_url = ""  # known once the gateway's API server is up
+        self.deliveries: list[tuple[int, Any]] = []
+
+    async def _asend(self, envelope: dict[str, Any]) -> None:
+        async with ClientSession() as session, session.post(
+                self.events_url, json=envelope["payload"],
+                headers={"Authorization": f"Bearer {self.events_key}"}) as response:
+            body = await response.json()
+        with self._lock:
+            self.deliveries.append((response.status, body))
+            if response.status == 200:
+                self.acks[envelope["envelope_id"]] = body
 
 
 class _ApiError(Exception):

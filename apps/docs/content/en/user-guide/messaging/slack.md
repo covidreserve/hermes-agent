@@ -1033,6 +1033,45 @@ Tokens from this file are merged with any tokens specified via `SLACK_BOT_TOKEN`
 
 ---
 
+## Receiving Events over HTTP
+
+By default Hermes opens a Socket Mode connection. Slack may send an event to **any** open connection of
+an app, so several Hermes servers cannot share one Slack app that way. When a service of your own receives
+the app's events over HTTP (Slack's Request URL) and picks the server, tell Hermes to take them from it:
+
+```yaml
+platforms:
+  slack:
+    extra:
+      event_delivery: http   # default: socket_mode
+```
+
+```bash
+# ~/.hermes/.env
+SLACK_BOT_TOKEN=xoxb-your-bot-token
+SLACK_HTTP_EVENTS_KEY=a-long-random-value   # replaces SLACK_APP_TOKEN
+```
+
+The [API server](../features/api-server.md) must be enabled, because it receives the events:
+
+```
+POST /api/platforms/slack/events
+Authorization: Bearer <SLACK_HTTP_EVENTS_KEY>
+Content-Type: application/json
+```
+
+- The body is Slack's payload as JSON. For interactive payloads (buttons, modals) that is the JSON inside
+  the `payload` form field; for slash commands, the form fields as one JSON object.
+- Your service must [verify Slack's signature](https://docs.slack.dev/authentication/verifying-requests-from-slack)
+  before it passes a payload on. Hermes only checks the key, and whoever holds the key can speak as any Slack
+  user, so do not point Slack at this route directly.
+- `200` means Hermes accepted the event; the agent's answer follows through the Slack API. Return the
+  response body to Slack for interactive payloads and slash commands (it can carry a modal's validation errors).
+- `503` means Slack is not connected here (starting, stopping, or no valid bot token) and `401` that the key is
+  wrong. Pass any error on as an error, so that Slack sends the event again. Repeated messages are ignored.
+
+---
+
 ## Voice Messages
 
 Hermes supports voice on Slack:
@@ -1131,3 +1170,4 @@ treat them like passwords.
 - Rotate tokens periodically via the Slack app settings
 - Audit who has access to your Hermes config directory
 - Socket Mode means no public endpoint is exposed — one less attack surface
+- With `event_delivery: http`, treat `SLACK_HTTP_EVENTS_KEY` like a bot token

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Optional
 from hermes_cli.config_provider_env import core_declared_env_names
 from hermes_cli.config import (
-    OPTIONAL_ENV_VARS, _manifest_env_info, _platform_plugin_manifests, write_platform_config_field)
+    OPTIONAL_ENV_VARS, _manifest_env_info, _platform_plugin_manifests, load_config, write_platform_config_field)
 from hermes_cli.setup_hidden_env import is_setup_hidden_env as _is_setup_hidden_env
 from hermes_cli.version_info import hermes_user_agent
 
@@ -184,6 +184,15 @@ def _plugin_card_fields(plugin_entry: Any) -> dict[str, Any]:
     return fields
 
 
+def _registration_required_env(plugin_entry: Any) -> tuple[str, ...]:
+    """The credentials the bound profile needs, read from its own config when they depend on it."""
+    if plugin_entry.required_env_fn is None:
+        return tuple(plugin_entry.required_env or ())
+    from gateway.config import PlatformConfig
+    platform_block = (load_config().get("platforms") or {}).get(plugin_entry.name) or {}
+    return tuple(plugin_entry.required_env_for(PlatformConfig.from_dict(platform_block).extra))
+
+
 def _build_catalog_entry(platform_id: str, plugin_entry: Any | None = None,
                          env_table: dict[str, dict[str, Any]] = OPTIONAL_ENV_VARS) -> dict[str, Any]:
     """One card. ``env_info`` carries each field's declaration from ``env_table`` (labels, secrecy)."""
@@ -192,7 +201,7 @@ def _build_catalog_entry(platform_id: str, plugin_entry: Any | None = None,
     if "required_env" in override:
         required_env = tuple(override["required_env"])
     else:
-        required_env = tuple(plugin_entry.required_env or ()) if plugin_entry is not None else ()
+        required_env = _registration_required_env(plugin_entry) if plugin_entry is not None else ()
     plugin_label = plugin_entry.label if plugin_entry is not None else None
     plugin_hint = (plugin_entry.install_hint or "") if plugin_entry is not None else None
     env_vars = _merge_platform_env_vars(platform_id, override, plugin_entry, env_table)

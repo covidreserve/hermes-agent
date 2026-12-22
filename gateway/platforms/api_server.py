@@ -1429,7 +1429,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         if not platform_name:
             return _error_response("Invalid platform name", 400, code="invalid_platform")
         adapter = self._get_platform_callback_adapter(request, platform_name)
-        if adapter is None:
+        if adapter is None or getattr(adapter, "is_connected", True) is False:  # False: draining or reconnecting
             return _error_response("Platform adapter is not connected", 503, code="platform_unavailable")
         verifier = getattr(adapter, "verify_http_event_request", None)
         dispatcher = getattr(adapter, "dispatch_http_event", None)

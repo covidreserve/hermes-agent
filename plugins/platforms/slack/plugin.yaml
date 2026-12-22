@@ -4,7 +4,8 @@ kind: platform
 version: 1.0.0
 description: >
   Slack gateway adapter for Hermes Agent.
-  Connects to Slack via slack-bolt in Socket Mode and relays messages
+  Connects to Slack via slack-bolt (Socket Mode, or events posted to the
+  API server with event_delivery: http) and relays messages
   between Slack channels/DMs and the Hermes agent. Supports slash
   commands, threads, mrkdwn rendering, approval blocks, free-response
   channels, mention gating, and channel skill bindings.
@@ -21,6 +22,10 @@ requires_env:
     url: "https://api.slack.com/apps"
     password: true
 optional_env:
+  - name: SLACK_HTTP_EVENTS_KEY
+    description: "Bearer key for Slack events posted to the API server (only with event_delivery: http, instead of SLACK_APP_TOKEN)"
+    prompt: "Slack HTTP events key"
+    password: true
   - name: SLACK_ALLOWED_USERS
     description: "Comma-separated Slack member IDs allowed to talk to the bot"
     prompt: "Allowed users (comma-separated)"
