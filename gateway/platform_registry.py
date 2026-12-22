@@ -79,6 +79,9 @@ class PlatformEntry:
     # None falls back to ``validate_config`` or ``check_fn``.
     is_connected: Optional[Callable[[Any], bool]] = None
     required_env: list = field(default_factory=list)  # ``hermes setup`` display
+    # ``extra -> names``: the credentials a profile's own settings ask for, when that depends on them
+    # (Slack: the app token or the HTTP events key). Read through ``required_env_for``.
+    required_env_fn: Optional[Callable[[dict], Sequence[str]]] = None
     install_hint: str = ""  # shown when check_fn is False
     # Extras this platform needs installed under its ``PlatformConfig``, when that depends on
     # configuration rather than the fixed extra named after the platform (Matrix: ``[matrix-e2ee]``
@@ -206,6 +209,10 @@ class PlatformEntry:
     thread_reply_anchor: bool = False
     # Native voice bubbles need Ogg/Opus: auto-TTS writes ``.ogg`` and send_voice gets Opus.
     opus_voice: bool = False
+
+    def required_env_for(self, extra: dict) -> list[str]:
+        """The credentials needed under a profile's platform settings (``PlatformConfig.extra``)."""
+        return list(self.required_env_fn(extra) if self.required_env_fn is not None else self.required_env)
 
 
 def registered_trait(platform, field_name: str, default: Any = None) -> Any:

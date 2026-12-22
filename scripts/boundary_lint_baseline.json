@@ -416,6 +416,7 @@
     "plugins/platforms/slack/adapter_forwarded.py agent.compression_marker.elide": 1,
     "plugins/platforms/slack/adapter_slash_payload.py hermes_cli.commands_platforms.slack_subcommand_map": 1,
     "plugins/platforms/slack/bot_tokens.py utils.warn_if_credential_file_broadly_readable": 1,
+    "plugins/platforms/slack/event_delivery.py gateway.parked_route_refusal.UnacknowledgedDeliveryRefused": 1,
     "plugins/platforms/slack/gateway_env.py gateway.platform_env.EnvCred": 1,
     "plugins/platforms/slack/gateway_env.py gateway.platform_env.getenv": 1,
     "plugins/platforms/slack/send_targets.py gateway.platforms.send_targets.StandaloneSendPolicy": 1,

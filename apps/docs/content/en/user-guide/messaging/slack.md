@@ -1033,6 +1033,54 @@ Tokens from this file are merged with any tokens specified via `SLACK_BOT_TOKEN`
 
 ---
 
+## Receiving Events over HTTP
+
+By default Hermes opens a Socket Mode connection. Slack may send an event to **any** open connection of
+an app, so several Hermes servers cannot share one Slack app that way. When a service of your own receives
+the app's events over HTTP (Slack's Request URL) and picks the server, tell Hermes to take them from it:
+
+```yaml
+platforms:
+  slack:
+    extra:
+      event_delivery: http   # default: socket_mode
+```
+
+```bash
+# ~/.hermes/.env
+SLACK_BOT_TOKEN=xoxb-your-bot-token
+SLACK_HTTP_EVENTS_KEY=your-events-key   # replaces SLACK_APP_TOKEN; create one with: openssl rand -hex 32
+```
+
+In the Slack app, turn **Socket Mode off** and enter your service's addresses as Request URLs (Event
+Subscriptions, Interactivity and every slash command). While Socket Mode is on, Slack sends nothing over
+HTTP. The manifest from `hermes slack manifest` turns Socket Mode on and has no Request URLs, so make these
+changes again each time you paste it.
+
+The [API server](../features/api-server.md) must be enabled, because it receives the events. For a
+secondary profile of a [multi-profile gateway](../multi-profile-gateways.md), put `/p/<profile>` in front
+of the path.
+
+```
+POST /api/platforms/slack/events
+Authorization: Bearer <SLACK_HTTP_EVENTS_KEY>
+Content-Type: application/json
+```
+
+- The body is Slack's payload as JSON. For interactive payloads (buttons, modals) that is the JSON inside
+  the `payload` form field; for slash commands, the form fields as one JSON object.
+- Your service must [verify Slack's signature](https://docs.slack.dev/authentication/verifying-requests-from-slack)
+  before it passes a payload on. Hermes only checks the key, and whoever holds the key can speak as any Slack
+  user, so do not point Slack at this route directly.
+- `200` means Hermes accepted the event; the agent's answer follows through the Slack API. An empty JSON
+  object means: answer Slack with an empty `200`. Pass any other body on to Slack, because it can carry a
+  modal's validation errors.
+- `503` means Slack is not connected here (starting, stopping, or no valid bot token) and `401` that the key is
+  wrong. Pass any error on as an error: Slack then sends an event again (up to three times), and tells the user
+  that a button click or slash command failed. Repeated messages are ignored.
+
+---
+
 ## Voice Messages
 
 Hermes supports voice on Slack:
@@ -1131,3 +1179,4 @@ treat them like passwords.
 - Rotate tokens periodically via the Slack app settings
 - Audit who has access to your Hermes config directory
 - Socket Mode means no public endpoint is exposed — one less attack surface
+- With `event_delivery: http`, treat `SLACK_HTTP_EVENTS_KEY` like a bot token
