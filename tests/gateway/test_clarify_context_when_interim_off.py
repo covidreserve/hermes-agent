@@ -17,6 +17,7 @@ import pytest
 
 from agent.agent_runtime_helpers import strip_think_blocks
 from agent.stream_delivery import StreamDeliveryMixin
+from gateway.config import Platform
 from tests.gateway.test_run_progress_topics import _run_with_agent
 
 QUIET = {"display": {"tool_progress": "off", "interim_assistant_messages": False}, "streaming": {"enabled": False}}
@@ -62,6 +63,25 @@ async def test_other_commentary_stays_suppressed_when_interim_messages_are_off(m
 
     assert result["final_response"] == "done"
     assert adapter.sent == []
+
+
+@pytest.mark.parametrize(("chat_id", "chat_type", "shared_session", "sent"), [
+    ("D1", "dm", False, ["Checking the disk now."]),
+    ("G1", "dm", True, []),
+    ("C1", "group", False, []),
+], ids=["one-to-one-dm", "slack-group-dm", "channel"])
+@pytest.mark.asyncio
+async def test_dm_only_interim_messages_reach_one_to_one_chats_only(
+        monkeypatch, tmp_path, chat_id, chat_type, shared_session, sent):
+    config = {"display": {"tool_progress": "off", "platforms": {"slack": {"interim_assistant_messages": "dm"}}},
+              "streaming": {"enabled": False}}
+    monkeypatch.setattr(_EmittingAgent, "message", _assistant("Checking the disk now.", "terminal"))
+    adapter, result = await _run_with_agent(
+        monkeypatch, tmp_path, _EmittingAgent, session_id="sess-dm-only", config_data=config,
+        platform=Platform.SLACK, chat_id=chat_id, chat_type=chat_type, shared_session=shared_session)
+
+    assert result["final_response"] == "done"
+    assert [call["content"] for call in adapter.sent] == sent
 
 
 @pytest.mark.asyncio

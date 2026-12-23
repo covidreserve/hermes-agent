@@ -1083,7 +1083,7 @@ async def _run_with_agent(
     thread_id="17585",
     adapter_cls=ProgressCaptureAdapter,
     user_id=None,
-    scope_id=None,
+    scope_id=None, shared_session=False,
 ):
     if config_data:
         import hermes_yaml as yaml
@@ -1112,7 +1112,7 @@ async def _run_with_agent(
         chat_type=chat_type,
         thread_id=thread_id,
         user_id=user_id,
-        scope_id=scope_id,
+        scope_id=scope_id, shared_session=shared_session,
     )
     session_key = f"agent:main:{platform.value}:{chat_type}:{chat_id}"
     if thread_id:

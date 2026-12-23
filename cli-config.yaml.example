@@ -2069,6 +2069,7 @@ display:
   #   true:  Keep/send mid-turn assistant updates (default; off on platforms
   #          that cannot edit messages)
   #   false: Only keep/send the final response
+  #   dm:    Under display.platforms.<platform>: one-to-one chats only
   # interim_assistant_messages: true
 
   # Opt-in: hide automatic warning/diagnostic notifications (compression, retry
