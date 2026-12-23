@@ -1073,6 +1073,15 @@ display:
       long_running_notifications: false
 ```
 
+To keep mid-turn commentary out of shared chats only, set `interim_assistant_messages: dm` for a platform. One-to-one chats still get it; channels, groups and Slack group DMs do not. As with `false`, this does not hold back text that is streamed live, so keep `streaming` off for that platform if shared chats should get only the final answer:
+
+```yaml
+display:
+  platforms:
+    slack:
+      interim_assistant_messages: dm
+```
+
 ### Warning and error notifications (opt-in suppression)
 
 Automatic warning and error notifications are shown by default. To suppress

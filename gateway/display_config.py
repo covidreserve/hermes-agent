@@ -13,6 +13,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from gateway.slash_access import is_private_chat
+
 logger = logging.getLogger(__name__)
 
 # Settings configurable per-platform; other display settings are CLI-only.
@@ -24,7 +26,7 @@ _GLOBAL_DEFAULTS: dict[str, Any] = {
     "tool_preview_length": 0,
     "streaming": None,  # None = follow top-level streaming config
     # Gateway-only assistant/status chatter; mobile platforms opt down to final-answer-first.
-    "interim_assistant_messages": True,
+    "interim_assistant_messages": True,  # "dm" = one-to-one chats only, never a channel or group DM
     "suppress_warning_notifications": False,
     "long_running_notifications": True,
     "busy_ack_detail": True,
@@ -120,6 +122,11 @@ def _configured_display_values(user_config: dict, platform_key: str, setting: st
     return values
 
 
+def shown_in_chat(value: Any, source: Any) -> bool:
+    """Whether a resolved on / off / ``"dm"`` setting applies to *source*'s chat."""
+    return is_private_chat(source) if value == "dm" else bool(value)
+
+
 def resolve_tool_progress(user_config: dict, platform_key: str, env_mode: str | None = None) -> tuple[str, bool]:
     """Return (mode, explicit intent) from the same winning source.
 
@@ -165,6 +172,10 @@ def _norm_bool(value: Any) -> bool:
     return value.strip().lower() in _TRUTHY | {"raw", "verbose"} if isinstance(value, str) else bool(value)
 
 
+def _norm_interim_assistant_messages(value: Any) -> Any:
+    return "dm" if isinstance(value, str) and value.strip().lower() == "dm" else _norm_bool(value)
+
+
 def _norm_long_running(value: Any) -> Any:
     return "generic" if isinstance(value, str) and value.strip().lower() == "generic" else _norm_bool(value)
 
@@ -201,7 +212,7 @@ _NORMALISERS: dict[str, Any] = {
     "tool_progress": _norm_tristate("all", "off", {"off", "new", "all", "verbose", "log"}),
     "show_reasoning": _norm_bool,
     "streaming": _norm_bool,
-    "interim_assistant_messages": _norm_bool,
+    "interim_assistant_messages": _norm_interim_assistant_messages,
     "suppress_warning_notifications": _norm_suppress_warning_notifications,
     "long_running_notifications": _norm_long_running,
     "busy_ack_detail": _norm_bool,
