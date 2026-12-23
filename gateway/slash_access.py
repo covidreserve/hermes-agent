@@ -231,10 +231,12 @@ __all__ = ["SlashAccessPolicy", "is_private_chat", "policy_for_chat_type", "poli
 
 def is_private_chat(source: Any) -> bool:
     """True when a reply to ``source`` reaches one person only: a direct chat with a chat id on a
-    platform whose "dm" really is one-to-one. A Slack group DM keys "dm" but is ``shared_session``."""
+    platform whose "dm" really is one-to-one. A Slack group DM keys "dm" but is ``shared_session``;
+    a stored route can lose that flag, so a Slack chat id must also be a direct-message one (``D…``)."""
     platform = str(getattr(getattr(source, "platform", None), "value", getattr(source, "platform", None))).lower()
     return (getattr(source, "chat_type", None) in {"dm", "private"} and bool(getattr(source, "chat_id", None))
             and getattr(source, "shared_session", False) is not True
+            and (platform != "slack" or str(source.chat_id).startswith("D"))
             and platform not in BROADCAST_DM_PLATFORMS)
 
 

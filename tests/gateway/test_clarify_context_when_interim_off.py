@@ -69,7 +69,8 @@ async def test_other_commentary_stays_suppressed_when_interim_messages_are_off(m
     ("D1", "dm", False, ["Checking the disk now."]),
     ("G1", "dm", True, []),
     ("C1", "group", False, []),
-], ids=["one-to-one-dm", "slack-group-dm", "channel"])
+    ("C1", "dm", False, []),
+], ids=["one-to-one-dm", "slack-group-dm", "channel", "channel-routed-as-dm"])
 @pytest.mark.asyncio
 async def test_dm_only_interim_messages_reach_one_to_one_chats_only(
         monkeypatch, tmp_path, chat_id, chat_type, shared_session, sent):
