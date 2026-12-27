@@ -221,6 +221,8 @@ def check_api_response(
 
     # HTTP-200 refusals are deterministic: one fallback try, else return the refusal.
     if finish_reason == "content_filter":
+        from agent.interrupt_control import note_model_response as _note_steer_response
+        _note_steer_response(agent)
         _rv = handle_content_policy_refusal(
             agent, response, _retry, thinking_spinner=thinking_spinner, messages=messages,
             api_messages=api_messages, api_kwargs=api_kwargs,
@@ -279,9 +281,10 @@ def check_api_response(
     # Clearing Nous rate-limit state proves the limit reset so other sessions may resume.
     if agent.provider == "nous":
         try:
-            from agent.nous_rate_guard import clear_nous_rate_limit
+            from agent.nous_rate_guard import clear_nous_rate_limit, on_chatgpt_plan
             from hermes_cli.anon_auth import is_anonymous_agent
-            clear_nous_rate_limit(anonymous=is_anonymous_agent(agent))
+            if not on_chatgpt_plan(agent.api_key, agent.model):
+                clear_nous_rate_limit(anonymous=is_anonymous_agent(agent))
         except Exception:
             pass
     from agent import relay_llm
