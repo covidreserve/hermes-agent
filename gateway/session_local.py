@@ -43,8 +43,9 @@ class LocalSessionAdapter(BasePlatformAdapter):
         if saved is None:
             return False
         original, identity = saved
+        # A copy: turn worker threads read this while the event loop adds and removes sessions.
         return (source is original and self._identity(source) == identity
-                and any(live.source is source for live in self.authority.sessions.values()))
+                and any(live.source is source for live in list(self.authority.sessions.values())))
 
     @staticmethod
     def _identity(source):

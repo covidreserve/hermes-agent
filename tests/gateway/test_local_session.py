@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 from tests.fixtures.child_env import hermes_child_env
@@ -27,3 +28,23 @@ def test_fresh_local_session_owns_execution_across_viewers(tmp_path, kind):
         assert receipt['terminal_effect']
     assert receipt['negative_controls'] and receipt['reconnected_identity']
     print(json.dumps(receipt))
+
+
+def test_a_turn_authorizes_its_source_while_another_session_is_added():
+    """A turn's worker thread reads the live sessions while the event loop adds one."""
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_local import LocalSessionAdapter
+
+    sessions = {}
+
+    class EarlierSession:
+        @property
+        def source(self):
+            sessions['added'] = SimpleNamespace(source=None)
+
+    source = SessionSource(platform=Platform.LOCAL, chat_id='turn', user_id='user', chat_type='dm')
+    sessions.update(earlier=EarlierSession(), turn=SimpleNamespace(source=source))
+    adapter = LocalSessionAdapter(SimpleNamespace(sessions=sessions))
+    adapter.register_source(source)
+    assert adapter.authorize_source(source) is True
