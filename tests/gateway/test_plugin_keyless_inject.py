@@ -223,6 +223,31 @@ def test_a_key_less_inject_from_a_messaging_chat_keeps_mains_refusal_line(tmp_pa
         'inject_message: gateway mode requires an existing session_key or an origin']
 
 
+def test_another_profiles_session_is_refused_while_that_profile_adds_a_session():
+    """The plugin's own thread reads the other profile's live sessions while the event loop adds one."""
+    from types import SimpleNamespace
+    from gateway import plugin_keyless_inject as keyless
+    from gateway.config import Platform
+
+    sessions = {}
+
+    class EarlierSession:
+        @property
+        def route(self):
+            sessions['added'] = SimpleNamespace(route='added', source=None)
+
+    sessions.update(earlier=EarlierSession(),
+                    calling=SimpleNamespace(route='calling', source=SimpleNamespace(platform=Platform.LOCAL)))
+    own, other = SimpleNamespace(sessions={}), SimpleNamespace(sessions=sessions)
+
+    class Registry(list):
+        def for_home(self, _home):
+            return own
+
+    runner = SimpleNamespace(session_authorities=Registry([own, other]))
+    assert keyless.resolve(runner, plugin_home='own', plugin_id='desk', calling_session_key='calling') is None
+
+
 def test_a_refusal_warns_once_per_window_and_expired_marks_are_dropped(monkeypatch, caplog):
     """One warning per (plugin, kind) per window; a mark older than the window is dropped on the next
     refusal, so the map holds only the plugins refused within the last window."""

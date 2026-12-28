@@ -182,6 +182,22 @@ async def test_persisted_work_count_returns_to_zero_when_the_drain_ends():
     assert persisted and persisted[-1] == 0
 
 
+def test_work_is_counted_while_another_session_is_added():
+    """Idle exit counts the running turns on a worker thread while the event loop adds a session."""
+    sessions = {}
+
+    class EarlierSession:
+        @property
+        def task(self):
+            sessions['added'] = SimpleNamespace(task=None)
+
+    executing = SimpleNamespace(task=SimpleNamespace(done=lambda: False), route='route',
+                                event_stream=SimpleNamespace(execution={'execution_generation': 1}))
+    sessions.update(earlier=EarlierSession(), executing=executing)
+    runner = SimpleNamespace(_running_agents={}, session_authority=SimpleNamespace(sessions=sessions))
+    assert session_runtime_workers.uncounted_runtime_work(runner) == 1
+
+
 @pytest.mark.asyncio
 async def test_side_agent_is_owner_work_until_its_thread_unwinds(monkeypatch):
     """/bg (like /btw and preview restart) runs on a detached thread (``session_tui_side._spawn``).

@@ -17,7 +17,8 @@ def cancel_turn_warmup(runner):
 
 
 def executing_sessions(authority):
-    for sid, live in getattr(authority, 'sessions', {}).items():
+    # A copy: the idle checks count on a worker thread while the event loop adds and removes sessions.
+    for sid, live in list(getattr(authority, 'sessions', {}).items()):
         execution = getattr(getattr(live, 'event_stream', None), 'execution', None) or {}
         task = live.task
         if execution.get('execution_generation') is not None and task is not None and not task.done():

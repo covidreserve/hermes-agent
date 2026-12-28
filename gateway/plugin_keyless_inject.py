@@ -80,7 +80,7 @@ def resolve(runner, *, plugin_home, calling_session_key: str, plugin_id: str):
         if live is None:
             if any(s.route == calling_session_key and s.source is not None and s.source.platform == Platform.LOCAL
                    for other in all_authorities(runner) if other is not None and other is not authority
-                   for s in other.sessions.values()):
+                   for s in list(other.sessions.values())):
                 # Another profile's local session: the keyed path's refusal, naming the plugin's profile.
                 logger.warning("Plugin message injection refused: plugin=%s session=%s is not a live local session "
                                "of the plugin's profile home %s", plugin_id, calling_session_key, plugin_home)
