@@ -216,6 +216,7 @@ def collect_acceptance(contract: str, published_pr: str | None,
                                                        paginate=True, env=env) for s in page]
         outcomes = []
         status_app_ids: dict[str, int | None] = {}
+        workflows: dict | None = None  # read only when a required check has several runs
         for context, app_id in sorted(required, key=str):
             matching = [r for r in runs if r["name"] == context and
                         (app_id in (None, -1) or r["app"]["id"] == app_id)]
@@ -224,7 +225,10 @@ def collect_acceptance(contract: str, published_pr: str | None,
             latest = max(observed, key=lambda s: s["id"]) if observed else None
             legacy = [s for s in observed if
                       app_id in (None, -1) or _status_app_id(s, env, status_app_ids) == app_id]
-            selected = matching + ([max(legacy, key=lambda s: s["id"])] if legacy else [])
+            if len(matching) > 1 and workflows is None:
+                workflows = _suite_workflows(repo, sha, env)
+            selected = (_newest_per_workflow(matching, workflows or {})
+                        + ([max(legacy, key=lambda s: s["id"])] if legacy else []))
             if not selected:
                 if latest and app_id is not None and app_id != -1:
                     outcomes.append(_record_unverifiable_status(receipt, latest, sha, app_id))
@@ -235,6 +239,8 @@ def collect_acceptance(contract: str, published_pr: str | None,
                 is_run = "conclusion" in check
                 outcome = check.get("conclusion") if is_run else check["state"]
                 classification = _classify(check, sha, outcome, is_run)
+                if classification == "failure" and is_run and _suite_cancelled(check, repo, env):
+                    classification = "pending"
                 outcomes.append(classification)
                 receipt["checks"].append({"name": context, "id": check["id"],
                     "url": check.get("html_url") or check.get("target_url"),
@@ -245,7 +251,9 @@ def collect_acceptance(contract: str, published_pr: str | None,
         if current["head"]["sha"] != sha or current["base"]["ref"] != branch or (current["state"] == "closed" and not current.get("merged")):
             receipt.update(classification="stale", detail="PR head/base changed while collecting evidence; retry.")
             return receipt
-        receipt["classification"] = next((x for x in outcomes if x != "success"), "missing" if not outcomes else "success")
+        first = next((x for x in outcomes if x != "success"), "missing" if not outcomes else "success")
+        # Waiting never clears a real failure, so one is named ahead of a check still pending.
+        receipt["classification"] = "failure" if first == "pending" and "failure" in outcomes else first
         receipt["ok"] = receipt["classification"] == "success"
         return receipt
     except _GateAuthError as exc:
@@ -296,6 +304,52 @@ def _status_app_id(status: dict, env: dict[str, str] | None, app_ids: dict[str, 
 
 
 _APP_PROFILE = "https://github.com/apps/"
+
+
+# A failed optional read (one that only refines evidence already in hand).
+_READ_ERRORS = (_GateAuthError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError)
+
+
+def _suite_workflows(repo: str, sha: str, env: dict[str, str] | None) -> dict:
+    """Check suite id -> the (workflow, trigger) that owns it, for this head's Actions runs.
+    A suite absent here (another app's, or the listing failed) has no known workflow."""
+    try:
+        pages = _api(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100",
+                     paginate=True, env=env)
+        return {r["check_suite_id"]: (r["workflow_id"], r["event"]) for page in pages for r in page["workflow_runs"]}
+    except _READ_ERRORS:
+        return {}
+
+
+def _newest_per_workflow(runs: list, workflows: dict) -> list:
+    """Keep the newest same-name run of each workflow and trigger (#122688).
+
+    ``filter=latest`` dedupes only within a check suite, so a re-triggered workflow
+    leaves the superseded suite's cancelled run on the same head. Two workflows of one
+    app can publish the same check name, and a manual run does not replace a pull request's,
+    so the app alone never supersedes; a run whose workflow is unknown is always kept.
+    Newest is the highest id (creation order, the order concurrency cancels by): a run
+    cancelled while queued gets timestamps later than the replacement that cancelled it.
+    """
+    newest: dict = {}
+    for run in sorted(runs, key=lambda r: r["id"]):
+        newest[workflows.get((run.get("check_suite") or {}).get("id"), run["id"])] = run
+    return list(newest.values())
+
+
+def _suite_cancelled(run: dict, repo: str, env: dict[str, str] | None) -> bool:
+    """A gate job (``needs:`` + ``if: always()``) fails when the run it waits on is cancelled.
+    Its suite then concludes ``cancelled``: the replacement run has not reported yet, so the
+    card waits (``pending``) instead of telling the worker to fix a failure that never ran.
+    Classification only; acceptance still needs a green newest run. A failed lookup keeps the
+    failure already observed."""
+    suite_id = (run.get("check_suite") or {}).get("id")
+    if not suite_id:
+        return False
+    try:
+        return _api(f"repos/{repo}/check-suites/{suite_id}", env=env).get("conclusion") == "cancelled"
+    except _READ_ERRORS:
+        return False
 
 
 def _classify(check: dict, sha: str, outcome: str | None, is_run: bool) -> str:
