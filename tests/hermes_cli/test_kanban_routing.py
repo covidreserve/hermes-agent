@@ -410,6 +410,47 @@ def _to_review(conn, tid):
 REVIEW = [{"model": "rev-1", "provider": "prov-r", "reasoning": "high"}, {"model": "big-1", "provider": "prov-c"}]
 
 
+@pytest.mark.parametrize("lane, card_effort, expected", [
+    ("ready", None, ("big-1", "prov-c", "high")),
+    ("ready", "low", ("big-1", "prov-c", "low")),      # the card's own effort still wins on a tier
+    ("review", "low", ("rev-1", "prov-r", "high")),    # the reviewer runs at its candidate's effort
+])
+def test_routed_model_reaches_the_owner_session(conn, kanban_home, monkeypatch, all_assignees_spawnable,
+                                                 lane, card_effort, expected):
+    """The worker process carries only the claim's ids and the profile owner builds the session
+    from the board, so the route must reach it through the board, not the dispatcher's copy."""
+    from types import SimpleNamespace
+    from gateway.session_contract import SessionActor
+    from gateway.session_kanban import build_kanban_policy
+    _use_routing(monkeypatch, review=REVIEW)
+    _pool(monkeypatch)
+    workspace = kanban_home / "ws"
+    workspace.mkdir()
+    tid = kb.create_task(conn, title="l", assignee="w", complexity="L",
+                         workspace_kind="dir", workspace_path=str(workspace))
+    if card_effort:
+        kb.set_reasoning_effort(conn, tid, card_effort)
+    if lane == "review":
+        _to_review(conn, tid)
+    spawned: list = []
+    kbd.dispatch_once(conn, spawn_fn=lambda task, ws, board=None: spawned.append(task.id) or 4242)
+    assert spawned == [tid]
+    task = kb.get_task(conn, tid)
+    assert task.status == "running" and task.model_override is None  # the card row stays unrouted
+
+    monkeypatch.setattr("hermes_cli.profiles.resolve_profile_env", lambda name: str(kanban_home))
+    actor = SessionActor("owner", str(kanban_home), frozenset({"session:create"}), "transport")
+    connection = SimpleNamespace(authority=SimpleNamespace(profile_id=str(kanban_home)), actor=actor,
+                                 native_owner=True)
+    params = dict(board="default", task_id=tid, run_id=task.current_run_id, claim_lock=task.claim_lock)
+    config = {"model": {"default": "profile-model", "provider": "custom"},
+              "agent": {"reasoning_effort": "medium"}, "platform_toolsets": {"cli": ["terminal"]}}
+    policy, _ = build_kanban_policy(connection, params, config)
+    model, provider, effort = expected
+    assert (policy.model, policy.provider) == (model, provider)
+    assert policy.reasoning_config == {"enabled": True, "effort": effort}
+
+
 def test_review_lane_without_review_list_ignores_tiers(conn, monkeypatch, all_assignees_spawnable):
     _use_routing(monkeypatch)
     _pool(monkeypatch)

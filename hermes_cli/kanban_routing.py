@@ -23,8 +23,10 @@ proxy) is treated as available — the worker's own error handling still
 applies.
 
 Precedence: ``model_override`` (pinned) > tier routing > the profile's own
-model. The routed model is applied to the in-memory task at spawn time only;
-it is never persisted on the card, so every retry routes afresh.
+model. The routed model is never persisted on the card, so every retry routes
+afresh. The run's ``routed`` event is its only durable record: the profile
+owner, which builds the worker session from the board (the worker process
+carries only the claim's ids), applies it with :func:`apply_recorded_route`.
 
 Review lane: ``kanban.routing.review`` is an ordered candidate list for the
 reviewer run (sdlc-review), walked the same way. When set it wins over the
@@ -447,9 +449,11 @@ class RoutingContext:
 
 
 def apply_route(task: Any, decision: Optional[RouteDecision]) -> None:
-    """Pin the routed model on the IN-MEMORY task used to build the worker argv.
-    A task-level ``reasoning_effort`` still wins over a tier candidate's; a
-    review candidate replaces it (the card's effort was set for the implementer)."""
+    """Pin the routed model on an in-memory task: the dispatcher's claimed copy,
+    or the owner's board read of it (:func:`apply_recorded_route`). The card row
+    is never written. A task-level ``reasoning_effort`` still wins over a tier
+    candidate's; a review candidate replaces it (the card's effort was set for
+    the implementer)."""
     if decision is None or not decision.applies_model or decision.candidate is None:
         return
     cand = decision.candidate
@@ -457,6 +461,37 @@ def apply_route(task: Any, decision: Optional[RouteDecision]) -> None:
     task.provider_override = cand.provider
     if decision.source == "review" or (cand.reasoning and not getattr(task, "reasoning_effort", None)):
         task.reasoning_effort = cand.reasoning
+
+
+def recorded_route(conn: sqlite3.Connection, task_id: str, run_id: Optional[int]) -> Optional[RouteDecision]:
+    """The decision the dispatcher recorded on run ``run_id`` (its ``routed``
+    event, written before the worker was spawned); None when the run was not
+    routed. Only the model-bearing fields are rebuilt."""
+    if run_id is None:
+        return None
+    row = conn.execute(
+        "SELECT payload FROM task_events WHERE task_id = ? AND run_id = ? AND kind = 'routed' "
+        "ORDER BY id DESC LIMIT 1", (task_id, run_id),
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        payload = json.loads(row[0] or "null")
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict) or not payload.get("source"):
+        return None
+    model = payload.get("model")
+    candidate = TierCandidate(model, payload.get("provider"), payload.get("reasoning")) if model else None
+    return RouteDecision(str(payload["source"]), lane=payload.get("lane") or "ready",
+                         requested_tier=payload.get("requested_tier"), tier=payload.get("tier"),
+                         candidate=candidate)
+
+
+def apply_recorded_route(conn: sqlite3.Connection, task: Any) -> None:
+    """Apply the current run's recorded route to ``task`` read from the board,
+    with the same precedence as the dispatcher's :func:`apply_route`."""
+    apply_route(task, recorded_route(conn, task.id, getattr(task, "current_run_id", None)))
 
 
 # --- Complexity estimate (auxiliary model) ----------------------------------

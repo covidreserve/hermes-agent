@@ -41,6 +41,10 @@ def build_kanban_policy(connection, params, config):
             if bound and json.loads(bound[0])['request_id'] != 'kanban:' + json.dumps([board, task.id, task.current_run_id], separators=(',', ':')):
                 raise AuthorityRefusal('stale_kanban_claim')
             context = kb.build_worker_context(conn, task.id)
+            # The worker carries only the claim's ids and the card row never holds a routed
+            # model: the run's ``routed`` event is where the dispatcher's tier choice lives.
+            from hermes_cli.kanban_routing import apply_recorded_route
+            apply_recorded_route(conn, task)
             skills = list(task.skills or ())
             if kb._retry_status_for_run(conn, task.id, task.current_run_id) == 'review':
                 # Same rule as the dispatcher's review lane: the reviewer always loads sdlc-review.
