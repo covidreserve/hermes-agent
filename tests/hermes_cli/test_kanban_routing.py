@@ -390,6 +390,23 @@ def test_cooldown_still_applies_when_route_is_unchanged(conn, monkeypatch, all_a
     assert seen == [] and (tid, "rate_limit_cooldown") in res.respawn_guarded
 
 
+def test_card_held_until_a_far_reset_moves_to_the_next_candidate(conn, monkeypatch, all_assignees_spawnable):
+    """The board's own rate-limit history has lapsed, but the provider reopens in three days."""
+    _use_routing(monkeypatch)
+    seen, spawn = _spawns(monkeypatch)
+    tid = kb.create_task(conn, title="s", assignee="w", complexity="S")
+    now = int(time.time())
+    _seed_rate_limited_run(conn, tid, model="cheap-1", provider="prov-a", ended_at=now - 3600)
+    conn.execute("UPDATE task_runs SET metadata=? WHERE task_id=?",
+                 (json.dumps({"quota_resets_at": now + 3 * 86400}), tid))
+    conn.commit()
+    assert kbd.check_respawn_guard(conn, tid) == "rate_limit_cooldown"
+
+    _pool(monkeypatch, {"prov-a": "credential pool exhausted"})
+    kbd.dispatch_once(conn, spawn_fn=spawn)
+    assert seen == [(tid, "cheap-2", "prov-b", None)]
+
+
 def test_unrouted_rate_limit_is_escaped_by_routing(conn, monkeypatch, all_assignees_spawnable):
     """A card that hit a wall on the profile default gets a tier model at once."""
     _use_routing(monkeypatch)

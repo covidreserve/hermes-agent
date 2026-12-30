@@ -115,12 +115,14 @@ def test_kernel_of_a_turn_inside_the_gateway_runs_in_its_own_scope(real_scopes):
     kernel = SessionKernel(("turn-scope",))
     try:
         spawn_kernel(kernel, child_python=sys.executable, child_cwd="", sandbox_tools=frozenset(), max_tool_calls=1)
-        code = "import os; print(open('/proc/self/cgroup').read().strip(), 'DBUS_SESSION_BUS_ADDRESS' in os.environ)"
+        code = ("import os; print(open('/proc/self/cgroup').read().strip(), 'DBUS_SESSION_BUS_ADDRESS' in os.environ,"
+                " 'NICE=%d' % os.nice(0))")
         kernel.proc.stdin.write((json.dumps({"id": "x", "code": code}) + "\n").encode())
         kernel.proc.stdin.flush()
         reply = json.dumps(kernel.response_q.get(timeout=30))
         assert f"/hermes-turn-{os.getpid()}-kernel-" in reply
         assert "False" in reply, "the scrubbed kernel environment gained the user bus"
+        assert f"NICE={min(os.nice(0) + 10, 19)}" in reply, "the scope dropped the agent job priority"
     finally:
         kernel.teardown()
     assert kernel.proc.poll() is not None
