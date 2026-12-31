@@ -69,6 +69,7 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 try:  # sibling modules; support both package and flat plugin-dir import
     from .block_kit import render_blocks, sanitize_blocks
     from .adapter_slash_lane import SlashHandoffLanes
+    from .adapter_native_stop import SlackNativeStopMixin
     from .adapter_slash_reply import (
         answered_privately, attach_reply_owner, bind_reply_owner, follow_up_owner_bound, later_reply_owner,
         private_channel_asker, queued_text_is_private, raw_owner_bound, reply_is_private, reply_owner_bound, slash_reply_owner)
@@ -91,6 +92,7 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
         slack_file_marker as _slack_file_marker)
     from block_kit import render_blocks, sanitize_blocks  # type: ignore
     from adapter_slash_lane import SlashHandoffLanes  # type: ignore
+    from adapter_native_stop import SlackNativeStopMixin  # type: ignore
     from adapter_slash_reply import (  # type: ignore
         answered_privately, attach_reply_owner, bind_reply_owner, follow_up_owner_bound, later_reply_owner,
         private_channel_asker, queued_text_is_private, raw_owner_bound, reply_is_private, reply_owner_bound, slash_reply_owner)
@@ -1018,7 +1020,7 @@ def _is_transient_transport_error(e: BaseException) -> bool:
         and not is_permanent_tls_error)
 
 
-class SlackAdapter(SlackSocketLifecycleMixin, SlackHttpEventsMixin, SlackVaultCodeMixin, BasePlatformAdapter):
+class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackHttpEventsMixin, SlackVaultCodeMixin, BasePlatformAdapter):
     """Slack bot adapter. Needs SLACK_BOT_TOKEN (xoxb-, API calls) and the secret of its event delivery:
     SLACK_APP_TOKEN (xapp-, Socket Mode) or SLACK_HTTP_EVENTS_KEY (``event_delivery: http``). DMs +
     mention-gated channels, threads, attachments, slash commands, status text."""
@@ -1628,8 +1630,6 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackHttpEventsMixin, SlackVaultCo
             ("assistant_thread_context_changed", self._handle_assistant_thread_lifecycle_event),
             ("agent_session_stopped", self._handle_agent_session_stopped)):
             self._app.event(event_type)(_listener_for(handler))
-        # Catch-all ack: unacked envelopes count as failures and past 95%/60-min Slack disables
-        # Event Subscriptions (ALL inbound). Registered AFTER all named handlers (first match wins).
         # Catch-all no-op ack for any other subscribed event type that Hermes has no listener for (e.g.
         # user_change, user_huddle_changed, member_joined_channel, channel_archive, pin_added, etc.). Two
         # reasons this must exist (issues #6572 and the Event Subscriptions auto-disable failure mode): 1.
@@ -3900,15 +3900,6 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackHttpEventsMixin, SlackVaultCo
             metadata.get("channel_id", ""), team_id=metadata.get("team_id", ""),
             thread_ts=metadata.get("thread_ts", ""))
 
-    async def _handle_agent_session_stopped(self, event: dict, body: Optional[dict] = None) -> None:
-        """Native stop button on a ``processing`` agent session: run it as ``/stop`` from the clicking
-        user in that thread, so authorization, session lookup and the status clear (Slack leaves the
-        session ``processing`` until the app moves it) are the slash command's."""
-        await self._handle_slash_command({
-            "command": "/stop", "user_id": event.get("user") or "",
-            "channel_id": event.get("channel") or "", "team_id": self._event_team_id(event, body),
-            "thread_ts": event.get("thread_ts")})
-
     async def _handle_app_context_changed(self, event: dict, body: Optional[dict] = None) -> None:
         """Cache the current Agent-view context without entering the agent loop."""
         # context_channel_id is what the user is viewing, not our DM: never write it into
@@ -4879,7 +4870,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackHttpEventsMixin, SlackVaultCo
             team_id=team_id, is_thread_reply=is_thread_reply, is_mentioned=is_mentioned,
             is_dm=is_dm)
         # Thread-root media is delivered ahead of the trigger message's own files.
-        media_urls, media_types, media_text_inlined, text = await self._collect_inbound_media(
+        typed_text = text
+        media_urls, media_types, media_text_inlined, text, media_origin = await self._collect_inbound_media(
             event, channel_id, team_id, text, thread_root_media_urls, thread_root_media_types)
         msg_event = await self._build_message_event(
             event, text=text, original_text=original_text, command_probe_text=command_probe_text,
@@ -4890,8 +4882,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackHttpEventsMixin, SlackVaultCo
                 routing_text, bot_uid, channel_id=channel_id, opens_own_session=thread_ts == ts,
                 channel_thread_followup=is_thread_reply and not is_dm,
                 addressed=is_one_to_one_dm or is_mentioned or is_command_text or force_process))
-        # React only when directly addressed; MPIMs are shared, so they need a
-        # mention like any channel.
+        msg_event.typed_text, msg_event.media_origin = typed_text, media_origin
+        # React only when directly addressed; MPIMs are shared, so they need a mention like any channel.
         if (is_one_to_one_dm or is_mentioned) and self._reactions_enabled():
             self._track_reacting_message(team_id, ts)
         # App-context is per-turn UI state: in the user message, not SessionSource (would rebuild
@@ -5072,13 +5064,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackHttpEventsMixin, SlackVaultCo
     async def _collect_inbound_media(
         self, event: dict, channel_id: str, team_id: str, text: str,
         thread_root_media_urls: list[str], thread_root_media_types: list[str],
-    ) -> tuple[list[str], list[str], list[bool], str]:
-        """Download/cache ``event["files"]`` → ``(media_urls, media_types, media_text_inlined, text)``;
+    ) -> tuple[list[str], list[str], list[bool], str, dict[str, str]]:
+        """Download/cache ``event["files"]`` → ``(media_urls, media_types, media_text_inlined, text, media_origin)``;
         root images lead. Small text-like docs are injected into ``text`` (gated on ext/MIME, not blind
-        UTF-8 decode — PDF/zip headers decode) and flagged True in ``media_text_inlined``. Failures are
-        prepended as an attachment notice."""
-        media_urls = list(thread_root_media_urls)
-        media_types = list(thread_root_media_types)
+        UTF-8 decode — PDF/zip headers decode) and flagged True in ``media_text_inlined``. Failures lead as a notice."""
+        media_urls, media_types = list(thread_root_media_urls), list(thread_root_media_types)
+        media_origin = dict.fromkeys(media_urls, "quoted")
         media_text_inlined: list[bool] = [False] * len(media_urls)
         notices: list[str] = []
         not_senders = not_senders_file(event)
@@ -5100,7 +5091,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackHttpEventsMixin, SlackVaultCo
                     continue
                 cached_path, media_type, injection = cached
                 if not_senders(i, f):  # forwarded, or shared from another member: path note only
-                    injection = ""
+                    injection, media_origin[cached_path] = "", "forwarded"
                 media_urls.append(cached_path)
                 media_types.append(media_type)
                 text, (inlined,) = inline_document_text(text, injection, [bool(injection)])
@@ -5112,7 +5103,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackHttpEventsMixin, SlackVaultCo
         if notices:
             notice_block = "[Slack attachment notice]\n" + "\n".join(f"- {n}" for n in notices)
             text = f"{notice_block}\n\n{text}" if text else notice_block
-        return media_urls, media_types, media_text_inlined, text
+        return media_urls, media_types, media_text_inlined, text, media_origin
 
     # ----- Approval button support (Block Kit) -----
 
@@ -6317,7 +6308,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackHttpEventsMixin, SlackVaultCo
             await ack(response_type="ephemeral", text=t("platform.slack.slash.running", command=slash))
         await self._handle_slash_command(command)
 
-    async def _handle_slash_command(self, command: dict) -> None:
+    async def _handle_slash_command(self, command: dict) -> Optional[MessageEvent]:
         """Slash commands: native ``/<command> [args]`` for every COMMAND_REGISTRY entry, or
         ``/hermes <subcommand> [args]``; other text after ``/hermes`` is a regular message."""
         user_id = command.get("user_id", "")
@@ -6329,19 +6320,19 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackHttpEventsMixin, SlackVaultCo
         thread_id = slash_thread_id(command)
         if self._slash_channel_gated(channel_id):
             logger.debug("[Slack] Ignoring slash command in ignored/non-allowed channel: %s", channel_id)
-            return
+            return None
         is_dm = str(channel_id).startswith("D")
         if is_dm and self._slack_disable_dms():
             logger.info(
                 "[Slack] Ignoring slash command from DM because Slack DMs are disabled: channel=%s user=%s",
                 channel_id, user_id)
-            return
+            return None
         # A sender the gateway rejects must not cost Slack lookups first (the message path's rule).
         # In a channel the runner only drops them; in a DM it answers per unauthorized_dm_behavior
         # (pairing code or decline), so it still gets the event, without names.
         rejected = await authorization_ready(self) and self._early_reject_unauthorized(user_id, channel_id, is_dm, thread_id=thread_id)
         if rejected and not is_dm:
-            return
+            return None
         source = self.build_source(
             chat_id=channel_id, chat_type="dm" if is_dm else "group", user_id=user_id,
             thread_id=thread_id, scope_id=team_id or None)
@@ -6377,6 +6368,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackHttpEventsMixin, SlackVaultCo
                     await asyncio.wait((ahead,))
             # The slot opens once handle_message returns: the gateway may suspend before queueing.
             await self.handle_message(event)
+            return event
         finally:
             self._slash_lanes.release(lane, ahead, handed_off)
 
